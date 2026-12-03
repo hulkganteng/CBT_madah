@@ -160,8 +160,10 @@ class Cbtjadwalimport extends CI_Controller
             $this->db->trans_rollback();
             return $this->json(['status' => FALSE, 'message' => 'Bank soal atau jenis ujian berubah. Muat ulang pratinjau.']);
         }
+        $hasMakeups = $this->db->field_exists('id_jadwal_asal', 'cbt_jadwal');
         foreach ($resolved['schedules'] as $row) {
-            $duplicate = $this->db->query('SELECT id_jadwal FROM cbt_jadwal WHERE id_bank = ? AND id_jenis = ? FOR UPDATE',
+            $duplicate = $this->db->query('SELECT id_jadwal FROM cbt_jadwal WHERE id_bank = ? AND id_jenis = ?'
+                . ($hasMakeups ? ' AND id_jadwal_asal = 0' : '') . ' FOR UPDATE',
                 [$row['id_bank'], $row['id_jenis']]);
             if (!$duplicate || $duplicate->num_rows()) {
                 $this->db->trans_rollback();
@@ -193,6 +195,9 @@ class Cbtjadwalimport extends CI_Controller
         $this->db->db_debug = false;
         $saved = $this->db->insert_batch('cbt_jadwal', $insert);
         if ($saved && $resolved['slots']) {
+            if ($hasMakeups) {
+                $this->db->where('id_jadwal_asal', 0);
+            }
             $inserted = $this->db->select('id_jadwal, id_bank, id_jenis')
                 ->where(['id_tp' => $tp->id_tp, 'id_smt' => $smt->id_smt])
                 ->where_in('id_bank', $bankIds)->where_in('id_jenis', $typeIds)
@@ -255,6 +260,9 @@ class Cbtjadwalimport extends CI_Controller
             $types[strtoupper(trim($type['kode_jenis']))] = (int) $type['id_jenis'];
         }
         $existing = array();
+        if ($this->db->field_exists('id_jadwal_asal', 'cbt_jadwal')) {
+            $this->db->where('id_jadwal_asal', 0);
+        }
         foreach ($this->db->select('id_bank, id_jenis')->get('cbt_jadwal')->result_array() as $schedule) {
             $existing[$schedule['id_bank'] . '|' . $schedule['id_jenis']] = true;
         }

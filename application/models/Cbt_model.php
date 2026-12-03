@@ -148,6 +148,8 @@
 
     public function deleteUnusedSchedules(array $ids)
     {
+        $makeups = $this->db->table_exists('cbt_ujian_susulan')
+            ? ['cbt_jadwal' => 'id_jadwal_asal', 'cbt_ujian_susulan' => 'id_jadwal'] : [];
         return $this->deleteExamRows('cbt_jadwal', 'id_jadwal', $ids, [
             'cbt_durasi_siswa' => 'id_jadwal',
             'cbt_soal_siswa' => 'id_jadwal',
@@ -156,7 +158,7 @@
             'cbt_exam_attempt' => 'id_jadwal',
             'cbt_rekap' => 'id_jadwal',
             'cbt_rekap_nilai' => 'id_jadwal',
-        ], ['cbt_pengawas' => 'id_jadwal']);
+        ] + $makeups, ['cbt_pengawas' => 'id_jadwal']);
     }
 
     private function deleteExamRows($table, $key, array $ids, array $references, array $children)
@@ -341,6 +343,25 @@
                 }
             }
         }
+        if ($data['opsi'] < 2 || $data['opsi'] > 5) {
+            $this->db->trans_rollback();
+            return FALSE;
+        }
+        if ($current && (int) $current->opsi !== $data['opsi']) {
+            $questions = $this->db->select('opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, jawaban')
+                ->get_where('cbt_soal', ['bank_id' => $id, 'jenis' => 1]);
+            if (!$questions) {
+                $this->db->trans_rollback();
+                return FALSE;
+            }
+            $this->load->library('Question_import');
+            foreach ($questions->result_array() as $question) {
+                if ($this->question_import->validatePgRowForBank($question, $data['opsi']) !== null) {
+                    $this->db->trans_rollback();
+                    return FALSE;
+                }
+            }
+        }
         if ($id) {
             $saved = $this->db->where('id_bank', $id)->update('cbt_bank_soal', $data);
         } else {
@@ -414,31 +435,51 @@
         $slotService = $this->exam_schedule_slots;
         if (!$slotService->lockActivePeriod($id_tp, $id_smt)) {
             $this->db->trans_rollback();
-            return FALSE;
+            throw new InvalidArgumentException('Tahun pelajaran atau semester aktif tidak ditemukan.');
         }
 
         $bank = $this->db->query('SELECT id_bank, bank_level, id_tp, id_smt FROM cbt_bank_soal WHERE id_bank = ? FOR UPDATE', [$bankId]);
         $type = $this->db->query('SELECT id_jenis FROM cbt_jenis WHERE id_jenis = ? FOR UPDATE', [$kind]);
         $schedule = NULL;
+        $hasMakeups = $this->db->field_exists('id_jadwal_asal', 'cbt_jadwal');
         if ($id) {
-            $locked = $this->db->query('SELECT id_bank, id_jenis, id_tp, id_smt FROM cbt_jadwal WHERE id_jadwal = ? FOR UPDATE', [$id]);
+            $locked = $this->db->query('SELECT * FROM cbt_jadwal WHERE id_jadwal = ? FOR UPDATE', [$id]);
             $schedule = $locked ? $locked->row() : NULL;
         }
-        if (!$bank || !$bank->num_rows() || !$type || !$type->num_rows() || ($id && !$schedule)) {
+        if (!$bank || !$bank->num_rows()) {
             $this->db->trans_rollback();
-            return FALSE;
+            throw new InvalidArgumentException('Bank soal tidak ditemukan.');
+        }
+        if (!$type || !$type->num_rows()) {
+            $this->db->trans_rollback();
+            throw new InvalidArgumentException('Jenis ujian tidak ditemukan.');
+        }
+        if ($id && !$schedule) {
+            $this->db->trans_rollback();
+            throw new InvalidArgumentException('Jadwal ujian tidak ditemukan.');
+        }
+        if (!empty($schedule->id_jadwal_asal)) {
+            $this->db->trans_rollback();
+            throw new InvalidArgumentException('Jadwal susulan tidak dapat diubah dari halaman ini.');
         }
 
         $this->db->where(['id_bank' => $bankId, 'id_jenis' => $kind]);
+        if ($hasMakeups) {
+            $this->db->where('id_jadwal_asal', 0);
+        }
         if ($id) {
             $this->db->where('id_jadwal !=', $id);
         }
-        if ($this->db->count_all_results('cbt_jadwal')
-            || ($schedule && ((int) $schedule->id_bank !== $bankId || (int) $schedule->id_jenis !== $kind)
-                && ($this->db->where('id_jadwal', $id)->count_all_results('cbt_durasi_siswa')
-                    || $this->db->where('id_jadwal', $id)->count_all_results('cbt_soal_siswa')))) {
+        if ($this->db->count_all_results('cbt_jadwal')) {
             $this->db->trans_rollback();
-            return FALSE;
+            throw new InvalidArgumentException('Jadwal untuk bank soal dan jenis ujian ini sudah ada. Edit jadwal yang ada untuk menambah sesi.');
+        }
+        if ($schedule && ((int) $schedule->id_bank !== $bankId || (int) $schedule->id_jenis !== $kind)
+            && ($this->db->where('id_jadwal', $id)->count_all_results('cbt_durasi_siswa')
+                || $this->db->where('id_jadwal', $id)->count_all_results('cbt_soal_siswa')
+                || ($hasMakeups && $this->db->where('id_jadwal_asal', $id)->count_all_results('cbt_jadwal')))) {
+            $this->db->trans_rollback();
+            throw new InvalidArgumentException('Bank soal atau jenis ujian tidak dapat diubah karena jadwal sudah digunakan.');
         }
 
         $data = ['id_bank' => $bankId, 'id_jenis' => $kind];

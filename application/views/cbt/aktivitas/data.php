@@ -4,7 +4,9 @@
  * Semua angka berasal dari server: client hanya menampilkan.
  */
 ?>
-<div class="content-wrapper bg-white pt-4">
+<div id="pemantauan-aktivitas" class="content-wrapper bg-white pt-4"
+     data-csrf-name="<?= html_escape($this->security->get_csrf_token_name()) ?>"
+     data-csrf-hash="<?= html_escape($this->security->get_csrf_hash()) ?>">
     <section class="content-header">
         <div class="container-fluid">
             <div class="row mb-2">
@@ -68,6 +70,11 @@
                         <small class="text-muted ml-2" id="info-refresh">menunggu jadwal</small>
                     </div>
                     <div class="card-tools">
+                        <?php if ($opsi_sesi_susulan) : ?>
+                            <button type="button" id="buka-susulan" class="btn btn-sm btn-outline-primary" disabled>
+                                Jadwalkan Susulan
+                            </button>
+                        <?php endif; ?>
                         <button type="button" id="toggle-auto" class="btn btn-sm btn-success">
                             <i class="fa fa-pause"></i> <span>Auto refresh</span>
                         </button>
@@ -78,6 +85,10 @@
                 </div>
                 <div class="card-body">
                     <div id="peringatan-batas-jadwal" class="alert alert-warning d-none"></div>
+                    <div id="penempatan-susulan" class="d-none mb-3">
+                        <h2 class="h6">Penempatan Ujian Susulan</h2>
+                        <ul id="daftar-penempatan-susulan" class="mb-0"></ul>
+                    </div>
                     <div class="table-responsive">
                         <table class="table table-sm table-bordered table-hover w-100" id="tabel-aktivitas">
                             <thead class="bg-light">
@@ -106,6 +117,51 @@
         </div>
     </section>
 </div>
+
+<?php if ($opsi_sesi_susulan) : ?>
+    <div class="modal fade" id="modal-susulan" tabindex="-1" role="dialog" aria-labelledby="judul-susulan" aria-hidden="true">
+        <div class="modal-dialog" role="document">
+            <form id="form-susulan" class="modal-content">
+                <div class="modal-header">
+                    <h5 id="judul-susulan" class="modal-title">Jadwalkan Ujian Susulan</h5>
+                    <button type="button" class="close" data-dismiss="modal" aria-label="Tutup">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted" id="ujian-asal-susulan"></p>
+                    <div class="form-group">
+                        <label for="nis-susulan">NIS siswa</label>
+                        <input id="nis-susulan" class="form-control" type="text" name="nis" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="tanggal-susulan">Tanggal</label>
+                        <input id="tanggal-susulan" class="form-control" type="date" name="tanggal"
+                               value="<?= html_escape($tanggal_susulan) ?>" min="<?= html_escape($tanggal_susulan) ?>" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="sesi-susulan">Sesi</label>
+                        <select id="sesi-susulan" class="form-control" name="id_sesi" required>
+                            <option value="">Pilih sesi</option>
+                            <?php foreach ($opsi_sesi_susulan as $sesi) : ?>
+                                <option value="<?= (int) $sesi->id_sesi ?>">
+                                    <?= html_escape($sesi->nama_sesi . ' · ' . substr($sesi->waktu_mulai, 0, 5)
+                                        . '–' . substr($sesi->waktu_akhir, 0, 5) . ' WIB') ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-group mb-0">
+                        <label for="alasan-susulan">Alasan</label>
+                        <textarea id="alasan-susulan" class="form-control" name="alasan" maxlength="500" rows="3" required></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-primary">Simpan jadwal</button>
+                </div>
+            </form>
+        </div>
+    </div>
+<?php endif; ?>
 
 <div class="modal fade" id="modal-waktu" tabindex="-1" role="dialog" aria-hidden="true">
     <div class="modal-dialog" role="document">
@@ -136,4 +192,4 @@
     </div>
 </div>
 
-<script src="<?= base_url('assets/app/js/exam-activity.js') ?>"></script>
+<script src="<?= base_url('assets/app/js/exam-activity.js') ?>?v=<?= filemtime(FCPATH . 'assets/app/js/exam-activity.js') ?>"></script>

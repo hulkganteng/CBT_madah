@@ -158,7 +158,8 @@ class Exam_security_hook
             $this->deny('Ujian berada di luar rentang jadwal.', 403);
         }
         list($canResume) = $this->service->validateActiveAttempt($attempt);
-        if (!$this->checkScheduleSlot($schedule, $student, $method, $canResume) && !$canResume) {
+        if (!$this->checkMakeupSlot($schedule, $student, $method, $canResume)
+            && !$this->checkScheduleSlot($schedule, $student, $method, $canResume) && !$canResume) {
             $this->withinSessionWindow($schedule, $student->id_siswa, $method);
         }
 
@@ -181,6 +182,8 @@ class Exam_security_hook
                 $this->deny('Persiapan soal sedang diproses. Silakan coba kembali.', 409);
             }
             $existing = $this->service->attempt($student->id_siswa, $idJadwal);
+            list($stillActive) = $this->service->validateActiveAttempt($existing);
+            $this->checkMakeupSlot($schedule, $student, $method, $stillActive);
             if ($existing) {
                 list($active, $reason) = $this->service->validateActiveAttempt($existing);
                 if (!$active) {
@@ -1093,10 +1096,18 @@ class Exam_security_hook
             $this->rejectLogin('Akun peserta tidak dapat masuk di sini. Gunakan halaman login peserta.');
         }
         if ($isStudent) {
-            $siswa = $this->ci->db->select('id_siswa, exam_locked_at, exam_locked_reason')
+            $hasResetReq = $this->ci->db->field_exists('reset_requested_at', 'master_siswa');
+            $selectCols = $hasResetReq
+                ? 'id_siswa, exam_locked_at, exam_locked_reason, reset_requested_at'
+                : 'id_siswa, exam_locked_at, exam_locked_reason';
+            $siswa = $this->ci->db->select($selectCols)
                 ->get_where('master_siswa', array('username' => $identity))->row();
             if ($siswa && !empty($siswa->exam_locked_at)) {
-                $this->rejectLogin('Login dikunci karena siswa keluar dari sesi ujian. Hubungi pengawas untuk Reset Login.', array('exam_locked' => TRUE));
+                $this->rejectLogin('Login dikunci karena siswa keluar dari sesi ujian. Hubungi pengawas untuk Reset Login.', array(
+                    'exam_locked' => TRUE,
+                    'reset_requested' => $hasResetReq && !empty($siswa->reset_requested_at),
+                    'reset_requested_at' => $hasResetReq ? $siswa->reset_requested_at : NULL
+                ));
             }
         }
         if ($isStudent && $portal !== 'staf'
@@ -1554,6 +1565,33 @@ class Exam_security_hook
     {
         $today = date('Y-m-d');
         return $today >= $schedule->tgl_mulai && $today <= $schedule->tgl_selesai;
+    }
+
+    private function checkMakeupSlot($schedule, $student, $method, $canResume)
+    {
+        if (!in_array($method, ['konfirmasi', 'validasisiswa', 'penilaian'], TRUE)) {
+            return FALSE;
+        }
+        $this->ci->load->library(['Exam_makeups', 'Exam_schedule_slots']);
+        $service = $this->ci->exam_makeups;
+        if (empty($schedule->id_jadwal_asal)) {
+            if (!$canResume && $service->assignedFrom($student->id_siswa, $schedule->id_jadwal)) {
+                $this->deny('Anda sudah dijadwalkan ke Ujian Susulan. Buka jadwal susulan pada daftar ujian.', 403);
+            }
+            return FALSE;
+        }
+        $assignment = $service->assignment($student->id_siswa, $schedule->id_jadwal);
+        if (!$assignment) {
+            $this->deny('Anda tidak terdaftar pada ujian susulan ini.', 403);
+        }
+        if (!$canResume) {
+            list($reason, $end) = Exam_makeups::window($assignment, Exam_schedule_slots::now());
+            if ($reason !== NULL) {
+                $this->deny($reason, 403);
+            }
+            $this->admittedSessionEnd = $end;
+        }
+        return TRUE;
     }
 
     private function checkScheduleSlot($schedule, $student, $method, $canResume)

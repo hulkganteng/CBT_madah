@@ -8,14 +8,37 @@
 
     public function getUserSiswaPage($id_tp, $id_smt, $offset, $limit, $search = null, $sort = null, $order = null)
     {
-        $this->db->select('a.id_siswa, a.nis, a.foto, a.nama, a.username, a.password, d.id_kelas, f.nama_kelas, '
-                . '(SELECT COUNT(id) FROM users WHERE users.username = a.username) AS aktif, '
-                . '(SELECT COUNT(login) FROM login_attempts WHERE login_attempts.login = a.username) AS reset')
+        $hasExamLock = $this->db->field_exists('exam_locked_at', 'master_siswa');
+        $hasResetReq = $this->db->field_exists('reset_requested_at', 'master_siswa');
+
+        $select = 'a.id_siswa, a.nis, a.foto, a.nama, a.username, a.password, d.id_kelas, f.nama_kelas, '
+            . '(SELECT COUNT(id) FROM users WHERE users.username = a.username) AS aktif, ';
+
+        $resetConds = array('(SELECT COUNT(login) FROM login_attempts WHERE login_attempts.login = a.username) > 0');
+        if ($hasExamLock) {
+            $select .= 'a.exam_locked_at, a.exam_locked_reason, ';
+            $resetConds[] = 'a.exam_locked_at IS NOT NULL';
+        }
+        if ($hasResetReq) {
+            $select .= 'a.reset_requested_at, a.reset_request_reason, ';
+            $resetConds[] = 'a.reset_requested_at IS NOT NULL';
+        }
+        $select .= '(' . implode(' OR ', $resetConds) . ') AS reset';
+
+        $this->db->select($select)
             ->from('master_siswa a')
             ->join('kelas_siswa d', 'd.id_siswa = a.id_siswa AND d.id_tp = ' . (int) $id_tp
                 . ' AND d.id_smt = ' . (int) $id_smt, 'left')
-            ->join('master_kelas f', 'f.id_kelas = d.id_kelas', 'left')
-            ->order_by('ISNULL(f.level_id), f.level_id ASC')
+            ->join('master_kelas f', 'f.id_kelas = d.id_kelas', 'left');
+
+        if ($hasResetReq) {
+            $this->db->order_by('(a.reset_requested_at IS NOT NULL)', 'DESC', FALSE);
+        }
+        if ($hasExamLock) {
+            $this->db->order_by('(a.exam_locked_at IS NOT NULL)', 'DESC', FALSE);
+        }
+
+        $this->db->order_by('ISNULL(f.level_id), f.level_id ASC')
             ->order_by('f.nama_kelas', 'ASC')
             ->order_by('a.nama', 'ASC')
             ->order_by('a.id_siswa', 'ASC');
@@ -31,6 +54,15 @@
             $this->db->limit($limit, $offset);
         }
         return $this->db->get()->result();
+    }
+
+    public function countPendingResetRequests()
+    {
+        if (!$this->db->field_exists('reset_requested_at', 'master_siswa')) {
+            return 0;
+        }
+        return (int) $this->db->where('reset_requested_at IS NOT NULL', NULL, FALSE)
+            ->count_all_results('master_siswa');
     }
 
     public function getUserSiswaTotalPage($search = null) { goto tLqCu; fiTJr: $this->db->or_like("\156\x69\x73", $search); goto UQVaq; mvDZs: if (!($search != null)) { goto rKCL6; } goto I_SK2; UQVaq: $this->db->or_like("\156\x69\163\156", $search); goto u7y9h; F3i9R: return $this->db->get()->num_rows(); goto zQwqL; u7y9h: rKCL6: goto F3i9R; tLqCu: $this->db->select("\151\x64\137\x73\x69\163\167\141"); goto tvDzZ; tvDzZ: $this->db->from("\x6d\x61\x73\x74\x65\x72\x5f\x73\151\163\x77\x61"); goto mvDZs; I_SK2: $this->db->like("\x6e\x61\x6d\x61", $search); goto fiTJr; zQwqL: } public function getUserSiswa($tp, $smt) { goto pb3Uf; EvR9o: return $this->datatables->generate(); goto Vnrgk; uyX0W: $this->datatables->join("\153\x65\x6c\x61\163\137\x73\151\x73\x77\x61\x20\x62", "\x62\x2e\151\144\x5f\x73\x69\163\x77\141\x3d\141\56\x69\144\x5f\x73\151\x73\167\141\x20\101\116\104\40\x62\56\151\144\137\164\x70\75" . $tp . "\x20\x41\116\104\x20\142\56\151\x64\137\x73\155\x74\75" . $smt . '', "\154\x65\x66\x74"); goto YRbYK; jWtlN: $this->datatables->join("\165\x73\x65\162\x73\40\144", "\x64\x2e\165\163\145\162\156\x61\x6d\x65\75\x61\56\165\x73\145\x72\156\x61\x6d\x65", "\154\x65\x66\x74"); goto EvR9o; pb3Uf: $this->db->query("\123\105\124\x20\x53\121\x4c\x5f\x42\x49\107\137\123\105\114\x45\x43\124\123\x3d\x31"); goto GN_Dj; GN_Dj: $this->datatables->select("\141\x2e\x69\144\137\x73\151\x73\x77\x61\54\x20\x61\x2e\x6e\151\163\54\56\141\56\x6e\141\155\x61\x2c\40\x61\x2e\x75\163\145\162\156\141\155\145\54\x20\x61\x2e\160\141\x73\x73\167\x6f\162\x64\54\40\x63\56\x6e\x61\x6d\x61\137\153\x65\154\x61\163\54\40\144\56\x69\x64\x2c\40\50\x53\x45\x4c\x45\103\x54\40\x43\117\125\116\124\50\151\x64\x29\x20\x46\x52\x4f\115\x20\x75\x73\x65\162\163\40\x57\x48\x45\122\105\40\x64\x2e\x75\x73\x65\x72\156\x61\x6d\x65\40\75\40\x61\x2e\x75\163\x65\162\156\141\x6d\145\51\x20\101\123\x20\x61\153\x74\151\146"); goto VmxkE; VmxkE: $this->datatables->from("\155\141\163\164\145\162\137\163\151\x73\167\141\40\x61"); goto uyX0W; YRbYK: $this->datatables->join("\x6d\x61\x73\x74\x65\162\137\153\145\154\x61\163\x20\143", "\143\x2e\151\x64\137\153\x65\x6c\x61\x73\x3d\x62\56\x69\144\137\x6b\x65\x6c\141\163", "\x6c\x65\146\164"); goto jWtlN; Vnrgk: } public function getDataSiswa($id) { goto axQBZ; YWthP: $query = $this->db->get()->row(); goto gLoOE; Ft92L: $this->db->where("\151\x64\137\163\151\x73\x77\x61", $id); goto YWthP; au9NF: $this->db->from("\155\x61\163\x74\145\162\x5f\163\x69\x73\167\x61"); goto Ft92L; gLoOE: return $query; goto LH0Dr; axQBZ: $this->db->select("\156\x69\163\x2c\x20\x6e\151\163\x6e\54\40\x6e\141\x6d\141\x2c\x20\x75\x73\145\162\156\x61\x6d\x65\x2c\x20\160\141\x73\x73\x77\157\x72\x64"); goto au9NF; LH0Dr: } public function getSiswaAktif() { goto WOQgu; dB3UA: return $this->db->get("\155\x61\163\x74\145\162\137\163\151\x73\167\141\40\141")->result(); goto HWHbq; WOQgu: $this->db->select("\x61\56\151\x64\x5f\x73\x69\163\167\x61\x2c\x20\141\x2e\156\151\x73\x2c\40\x61\56\x6e\x69\163\x6e\54\40\141\x2e\165\x73\145\x72\x6e\141\155\145\54\40\x61\x2e\160\x61\x73\163\167\x6f\162\144\54\x20\141\x2e\x6e\141\155\x61\54\x20\143\x2e\151\144\x2c\40\x28\123\x45\114\105\x43\x54\x20\x43\x4f\125\x4e\x54\x28\151\x64\x29\x20\x46\122\x4f\x4d\x20\165\163\x65\162\163\x20\x57\110\x45\122\x45\40\x75\x73\x65\162\x73\x2e\x75\163\145\x72\156\x61\x6d\x65\x20\x3d\x20\141\x2e\165\163\145\162\x6e\x61\x6d\145\x29\x20\101\123\40\x61\x6b\164\151\146"); goto EEZpN; EEZpN: $this->db->join("\165\163\x65\x72\163\x20\143", "\x61\x2e\165\x73\145\162\156\141\x6d\145\x3d\x63\56\165\163\x65\162\x6e\x61\155\x65", "\x6c\x65\146\164"); goto dB3UA; HWHbq: } public function getGuruAktif() { goto Obs_6; WH0vU: return $this->db->get("\155\141\x73\x74\145\x72\x5f\147\165\162\165\x20\x61")->result(); goto VzjHb; Obs_6: $this->db->select("\x61\x2e\151\144\x5f\147\165\162\165\x2c\40\x63\x2e\x69\x64\54\x20\50\123\x45\x4c\105\x43\124\40\103\117\x55\x4e\124\50\x69\144\x29\x20\106\122\117\115\40\165\x73\145\x72\x73\x20\x57\110\105\x52\105\x20\165\163\x65\x72\x73\56\x75\163\x65\162\x6e\x61\155\145\x20\75\40\x61\x2e\165\163\x65\x72\156\141\x6d\145\51\40\x41\x53\x20\x61\x6b\x74\151\146"); goto Vgi0N; Vgi0N: $this->db->join("\165\163\x65\x72\x73\40\143", "\x61\x2e\x75\163\145\162\156\x61\x6d\x65\75\143\x2e\x75\x73\x65\x72\156\141\155\145", "\154\145\146\164"); goto WH0vU; VzjHb: }

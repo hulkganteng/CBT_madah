@@ -83,7 +83,7 @@
             $this->logging->saveLog($edit ? 4 : 3, $edit ? 'mengedit bank soal' : 'menambah bank soal');
         }
         $this->output_json(['status' => (bool) $saved, 'message' => $saved
-            ? 'Bank soal berhasil disimpan.' : 'Bank soal gagal disimpan. Periksa periode dan kuota bank yang sudah digunakan.']);
+            ? 'Bank soal berhasil disimpan.' : 'Bank soal gagal disimpan. Periksa periode, kuota, dan kesesuaian jumlah opsi dengan kunci soal.']);
     }
 
     public function deleteBank()
@@ -128,6 +128,12 @@
 
         $locked = $this->db->query('SELECT * FROM cbt_bank_soal WHERE id_bank = ? FOR UPDATE', [$bankId]);
         $bank = $locked ? $locked->row() : NULL;
+        if ($bank && ($error = $this->questionSelectionError($bankId)) !== null) {
+            $this->db->trans_rollback();
+            $data['message'] = $error;
+            $this->output_json($data);
+            return;
+        }
         $selected = array_values(array_unique(array_map('intval', $selected)));
         $target = ['bank_id' => $bankId, 'jenis' => $kind];
         if ($bank && count($selected) === (int) $bank->{$columns[$kind]}
@@ -145,6 +151,19 @@
         }
         $this->db->trans_rollback();
         $this->output_json($data);
+    }
+
+    private function questionSelectionError($bankId)
+    {
+        $schedule = $this->db->get_where('cbt_jadwal', ['id_bank' => $bankId, 'status' => 1], 1);
+        $participant = $this->db->get_where('cbt_soal_siswa', ['id_bank' => $bankId], 1);
+        if (!$schedule || !$participant) {
+            return 'Status penggunaan Bank Soal gagal diperiksa.';
+        }
+        if ($schedule->num_rows() || $participant->num_rows()) {
+            return 'Pilihan soal terkunci karena bank memiliki jadwal aktif atau sudah digunakan peserta.';
+        }
+        return null;
     }
 
     public function copyBankSoal($id_bank)
@@ -307,13 +326,7 @@
             foreach (['a', 'b', 'c', 'd', 'e'] as $option) {
                 $data['opsi_' . $option] = $this->input->post('jawaban_' . $option);
             }
-            $answer = strtolower((string) $this->input->post('jawaban_pg'));
-            $filled = array_filter(array_intersect_key($data, array_flip(['opsi_a', 'opsi_b', 'opsi_c', 'opsi_d', 'opsi_e'])));
-            if (count($filled) < 2 || empty($filled['opsi_' . $answer])) {
-                $fail('Isi minimal dua opsi dan pilih kunci dari opsi yang terisi.');
-                return;
-            }
-            $data['jawaban'] = $answer;
+            $data['jawaban'] = strtolower(trim((string) $this->input->post('jawaban_pg')));
         } elseif ($kind === 2) {
             $options = [];
             foreach (range('a', 't') as $option) {
@@ -370,6 +383,15 @@
             $this->db->trans_rollback();
             $fail('Nomor soal sudah berubah atau digunakan. Muat ulang bank soal.', 409);
             return;
+        }
+        if ($kind === 1) {
+            $this->load->library('Question_import');
+            $error = $this->question_import->validatePgRowForBank($data, $bank->opsi);
+            if ($error !== null) {
+                $this->db->trans_rollback();
+                $fail($error);
+                return;
+            }
         }
         if ($method === 'edit' && $this->db->where('id_soal', $questionId)->count_all_results('cbt_soal_siswa')) {
             $this->db->trans_rollback();

@@ -30,7 +30,7 @@ class Question_import
         return $question;
     }
 
-    public function validateQuestion($question)
+    public function validateQuestion($question, $bankOptionCount = null)
     {
         $errors = array();
         if (!in_array($question['type'], array('pg', 'pg_complex', 'true_false'), true)) {
@@ -54,6 +54,13 @@ class Question_import
             }
         }
 
+        if ($question['type'] === 'pg' && $bankOptionCount !== null && !$errors) {
+            $error = $this->validatePgOptionsForBank(array_keys($question['options']), $question['correct_answers'][0], $bankOptionCount);
+            if ($error !== null) {
+                $errors[] = $error;
+            }
+        }
+
         if ($question['type'] === 'true_false') {
             if (count($question['correct_answers']) !== 1 || !in_array($question['correct_answers'][0], array('B', 'S'), true)) {
                 $errors[] = 'Pilih jawaban Benar atau Salah.';
@@ -61,6 +68,36 @@ class Question_import
         }
 
         return $errors;
+    }
+
+    public function validatePgRowForBank(array $row, $bankOptionCount)
+    {
+        $options = [];
+        foreach (range('a', 'e') as $option) {
+            $value = $row['opsi_' . $option] ?? null;
+            if (is_string($value) && trim($value) !== '') {
+                $options[] = $option;
+            }
+        }
+        return $this->validatePgOptionsForBank($options, trim((string) $row['jawaban']), $bankOptionCount);
+    }
+
+    private function validatePgOptionsForBank(array $filledOptions, $answer, $bankOptionCount)
+    {
+        $count = (int) $bankOptionCount;
+        if ($count < 2 || $count > 5) {
+            return 'Atur jumlah opsi Bank Soal antara 2 dan 5.';
+        }
+
+        $allowed = range('A', chr(ord('A') + $count - 1));
+        $visible = array_intersect($allowed, array_map('strtoupper', $filledOptions));
+        if (!in_array(strtoupper($answer), $visible, true)) {
+            return 'Pilih kunci dari opsi jawaban yang terisi dan ditampilkan Bank Soal (A–' . end($allowed) . ').';
+        }
+        if (count($visible) < 2) {
+            return 'Isi minimal dua pilihan jawaban dalam rentang opsi Bank Soal (A–' . end($allowed) . ').';
+        }
+        return null;
     }
 
     public function normalizeAnswer($answer, $options = array(), $type = null)

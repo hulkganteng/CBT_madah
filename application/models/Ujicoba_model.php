@@ -1,85 +1,100 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
+require_once APPPATH . 'libraries/Student_exam_filter.php';
 
 class Ujicoba_model extends CI_Model
 {
-    public function getBankList($id_tp, $id_smt, $id_kelas)
-    {
-        $this->db->select('b.id_bank, b.bank_kode, b.bank_nama, b.bank_mapel_id, b.bank_jenis_id, '
-            . 'b.status, b.status_soal, b.opsi, m.nama_mapel, j.nama_jenis, '
-            . '(SELECT COUNT(*) FROM cbt_soal s WHERE s.bank_id = b.id_bank) AS jml_soal');
-        $this->db->from('cbt_bank_soal b');
-        $this->db->join('master_mapel m', 'm.id_mapel = b.bank_mapel_id', 'left');
-        $this->db->join('cbt_jenis j', 'j.id_jenis = b.bank_jenis_id', 'left');
-        $this->db->where('b.id_tp', $id_tp);
-        $this->db->where('b.id_smt', $id_smt);
-        $this->db->where('b.status', 1);
-        $this->db->where('b.status_soal', 1);
-        $this->db->order_by('m.nama_mapel', 'ASC');
-        $banks = $this->db->get()->result();
+    private const QUESTION_LIMITS = [
+        1 => 'tampil_pg', 2 => 'tampil_kompleks', 4 => 'tampil_isian', 5 => 'tampil_esai', 6 => 'tampil_bs',
+    ];
 
+    public function getBankList($id_tp, $id_smt, $siswa)
+    {
+        $banks = $this->practiceBanks($id_tp, $id_smt)->order_by('m.nama_mapel')->get()->result();
         $result = [];
         foreach ($banks as $bank) {
-            if ($this->bankTersediaKelas($bank->id_bank, $id_kelas)) {
+            if (!$this->bankAccessible($bank, $siswa)) {
+                continue;
+            }
+            $bank->jml_soal = count($this->getSoalList($bank));
+            if ($bank->jml_soal > 0) {
                 $result[] = $bank;
             }
         }
         return $result;
     }
 
-    private function bankTersediaKelas($id_bank, $id_kelas)
+    private function bankAccessible($bank, $siswa)
     {
-        $row = $this->db->select('bank_kelas')->get_where('cbt_bank_soal', ['id_bank' => $id_bank])->row();
-        if (!$row) return false;
-
-        $kk = @unserialize($row->bank_kelas);
-        if (!is_array($kk) || empty($kk)) return true;
-
-        foreach ($kk as $k) {
-            if (isset($k['kelas_id']) && (int)$k['kelas_id'] === (int)$id_kelas) {
-                return true;
-            }
+        if (empty($siswa->id_kelas) || (int) $bank->bank_level !== (int) $siswa->level_id
+            || (!in_array((string) $bank->soal_agama, ['-', '0'], TRUE) && $bank->soal_agama != $siswa->agama)) {
+            return FALSE;
         }
-        return false;
+        $classes = @unserialize((string) $bank->bank_kelas, ['allowed_classes' => FALSE]);
+        if (!is_array($classes) || !in_array((int) $siswa->id_kelas, array_map('intval', array_column($classes, 'kelas_id')), TRUE)) {
+            return FALSE;
+        }
+        list($eligible) = Student_exam_filter::matches($siswa->peminatan_id ?? NULL, $siswa->program_mak ?? NULL,
+            $bank->bank_jurusan_id, $bank->bank_program_mak);
+        return $eligible;
     }
 
-    public function getBank($id_bank)
+    private function practiceBanks($year, $semester)
     {
         return $this->db->select('b.*, m.nama_mapel, j.nama_jenis')
             ->from('cbt_bank_soal b')
             ->join('master_mapel m', 'm.id_mapel = b.bank_mapel_id', 'left')
             ->join('cbt_jenis j', 'j.id_jenis = b.bank_jenis_id', 'left')
-            ->where('b.id_bank', $id_bank)
-            ->get()->row();
+            ->where(['b.id_tp' => $year, 'b.id_smt' => $semester, 'b.status' => 1, 'b.status_soal' => 1])
+            ->where('NOT EXISTS (SELECT 1 FROM cbt_jadwal jadwal WHERE jadwal.id_bank = b.id_bank)', NULL, FALSE);
     }
 
-    public function getSoalList($id_bank)
+    public function getBank($id_bank, $year, $semester, $siswa)
     {
-        return $this->db->select('id_soal, nomor_soal, jenis')
+        $bank = $this->practiceBanks($year, $semester)->where('b.id_bank', $id_bank)->get()->row();
+        return $bank && $this->bankAccessible($bank, $siswa) ? $bank : NULL;
+    }
+
+    public function getSoalList($bank)
+    {
+        $rows = $this->db->select('id_soal, nomor_soal, jenis')
             ->from('cbt_soal')
-            ->where('bank_id', $id_bank)
+            ->where(['bank_id' => $bank->id_bank, 'tampilkan' => 1])
+            ->where_in('jenis', array_keys(self::QUESTION_LIMITS))
             ->order_by('nomor_soal', 'ASC')
             ->order_by('id_soal', 'ASC')
             ->get()->result();
+
+        $counts = array_fill_keys(array_keys(self::QUESTION_LIMITS), 0);
+        $selected = [];
+        foreach ($rows as $row) {
+            $type = (int) $row->jenis;
+            if ($counts[$type] < (int) $bank->{self::QUESTION_LIMITS[$type]}) {
+                $selected[] = $row;
+                $counts[$type]++;
+            }
+        }
+        return $selected;
     }
 
-    public function getSoalById($id_soal)
+    public function getSoalById($id_bank, $id_soal)
     {
-        return $this->db->get_where('cbt_soal', ['id_soal' => $id_soal])->row();
+        return $this->db->get_where('cbt_soal', ['id_soal' => $id_soal, 'bank_id' => $id_bank, 'tampilkan' => 1])->row();
     }
 
-    public function hitungNilai($id_bank, $answers)
+    public function hitungNilai($bank, $answers)
     {
-        $soals = $this->db->select('id_soal, jenis, jawaban')
+        $ids = array_column($this->getSoalList($bank), 'id_soal');
+        $soals = $ids ? $this->db->select('id_soal, jenis, jawaban')
             ->from('cbt_soal')
-            ->where('bank_id', $id_bank)
-            ->get()->result();
+            ->where(['bank_id' => $bank->id_bank, 'tampilkan' => 1])
+            ->where_in('id_soal', $ids)
+            ->get()->result() : [];
 
         $benar = 0;
         $total = 0;
 
         foreach ($soals as $soal) {
-            if (!in_array((int)$soal->jenis, [1, 2, 4, 5])) continue;
             $total++;
             $jawaban = isset($answers[$soal->id_soal]) ? $answers[$soal->id_soal] : '';
             if ($this->isCorrect($soal, $jawaban)) {
@@ -98,17 +113,21 @@ class Ujicoba_model extends CI_Model
         $jenis = (int)$soal->jenis;
         $kunci = $soal->jawaban;
 
-        if ($jenis === 1) {
-            return strcasecmp(trim($kunci), trim((string)$jawabanSiswa)) === 0;
+        if ($jenis === 1 || $jenis === 6) {
+            return is_string($jawabanSiswa) && trim($jawabanSiswa) !== ''
+                && strcasecmp(trim((string) $kunci), trim($jawabanSiswa)) === 0;
         }
 
         if ($jenis === 2) {
-            $kunciArr = @unserialize($kunci);
+            $kunciArr = @unserialize((string) $kunci, ['allowed_classes' => FALSE]);
             if (!is_array($kunciArr)) return false;
             $kunciArr = array_map('strtoupper', array_map('trim', $kunciArr));
             sort($kunciArr);
 
             $jawaban = is_array($jawabanSiswa) ? $jawabanSiswa : [$jawabanSiswa];
+            if (array_filter($jawaban, 'is_string') !== $jawaban) {
+                return FALSE;
+            }
             $jawaban = array_map('strtoupper', array_map('trim', $jawaban));
             sort($jawaban);
 
@@ -116,7 +135,8 @@ class Ujicoba_model extends CI_Model
         }
 
         if ($jenis === 4 || $jenis === 5) {
-            return strcasecmp($this->normalize($kunci), $this->normalize($jawabanSiswa)) === 0;
+            return is_string($jawabanSiswa) && $this->normalize($jawabanSiswa) !== ''
+                && $this->normalize($kunci) === $this->normalize($jawabanSiswa);
         }
 
         return false;

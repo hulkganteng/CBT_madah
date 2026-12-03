@@ -198,6 +198,37 @@ class Exam_attempt_service
         return $attempt->last_heartbeat_at === NULL;
     }
 
+    public function canRequestPreviousTabClosure()
+    {
+        return $this->ci->db->field_exists('close_previous_requested_at', 'cbt_exam_attempt');
+    }
+
+    public function requestPreviousTabClosure($attempt)
+    {
+        if (!$attempt || $attempt->status !== 'IN_PROGRESS' || !$this->canRequestPreviousTabClosure()) {
+            return FALSE;
+        }
+        $saved = $this->ci->db->where([
+            'attempt_id' => $attempt->attempt_id,
+            'status' => 'IN_PROGRESS',
+            'session_nonce' => $attempt->session_nonce,
+        ])->update('cbt_exam_attempt', ['close_previous_requested_at' => date('Y-m-d H:i:s')]);
+        if (!$saved) {
+            return FALSE;
+        }
+        $current = $this->attempt($attempt->id_siswa, $attempt->id_jadwal);
+        return !empty($current->close_previous_requested_at);
+    }
+
+    public function shouldClosePreviousTab($attempt)
+    {
+        if (empty($attempt->close_previous_requested_at)) {
+            return FALSE;
+        }
+        $bound = (string) $this->ci->session->userdata('exam_nonce_' . $attempt->attempt_id);
+        return $bound !== '' && !hash_equals((string) $attempt->session_nonce, $bound);
+    }
+
     public function bindSession($attempt, $confirmed = FALSE)
     {
         $key = 'exam_nonce_' . $attempt->attempt_id;
@@ -537,11 +568,16 @@ class Exam_attempt_service
         $this->ci->db->where('login', $siswa->username)->delete('login_attempts');
 
         // Buka kunci di master_siswa
-        $this->ci->db->where('id_siswa', $idSiswa)->update('master_siswa', array(
+        $updateStudent = array(
             'exam_locked_at' => NULL,
             'exam_locked_reason' => NULL,
             'exam_locked_attempt_id' => NULL
-        ));
+        );
+        if ($this->ci->db->field_exists('reset_requested_at', 'master_siswa')) {
+            $updateStudent['reset_requested_at'] = NULL;
+            $updateStudent['reset_request_reason'] = NULL;
+        }
+        $this->ci->db->where('id_siswa', $idSiswa)->update('master_siswa', $updateStudent);
 
         // Cari attempt yang sedang berjalan atau terkait
         $attempt = NULL;
@@ -558,12 +594,16 @@ class Exam_attempt_service
 
         if ($attempt) {
             $newNonce = bin2hex(random_bytes(32));
-            $this->ci->db->where('attempt_id', $attempt->attempt_id)->update('cbt_exam_attempt', array(
+            $update = array(
                 'kicked_at' => NULL,
                 'last_heartbeat_at' => NULL,
                 'session_nonce' => $newNonce,
                 'updated_at' => $now
-            ));
+            );
+            if ($this->canRequestPreviousTabClosure()) {
+                $update['close_previous_requested_at'] = NULL;
+            }
+            $this->ci->db->where('attempt_id', $attempt->attempt_id)->update('cbt_exam_attempt', $update);
             $this->recordEvent($attempt, 'PROCTOR_UNKICK', array(
                 'operator' => $operator,
                 'reason' => (string) $reason
@@ -574,6 +614,46 @@ class Exam_attempt_service
         $this->ci->db->where('id_siswa', $idSiswa)->update('log_ujian', array('reset' => 1));
 
         return TRUE;
+    }
+
+    /**
+     * Catat permintaan buka kunci / reset login dari siswa untuk ditinjau admin/pengawas.
+     */
+    public function requestStudentReset($username, $reason)
+    {
+        $username = trim((string) $username);
+        $reason = trim((string) $reason);
+        if ($username === '' || $reason === '') {
+            return array('status' => FALSE, 'message' => 'Username dan alasan permintaan reset wajib diisi.');
+        }
+
+        if (!$this->ci->db->field_exists('reset_requested_at', 'master_siswa')) {
+            return array('status' => FALSE, 'message' => 'Fitur permintaan reset belum tersedia.');
+        }
+
+        $siswa = $this->ci->db->get_where('master_siswa', array('username' => $username))->row();
+        if (!$siswa) {
+            return array('status' => FALSE, 'message' => 'Akun peserta tidak ditemukan atau tidak sedang terkunci.');
+        }
+
+        $this->ci->load->library('ion_auth');
+        $isExamLocked = !empty($siswa->exam_locked_at);
+        $isAttemptsLocked = $this->ci->ion_auth->is_max_login_attempts_exceeded($username);
+        if (!$isExamLocked && !$isAttemptsLocked) {
+            return array('status' => FALSE, 'message' => 'Akun Anda tidak sedang terkunci. Silakan langsung masuk.');
+        }
+
+        $now = date('Y-m-d H:i:s');
+        $this->ci->db->where('id_siswa', (int) $siswa->id_siswa)->update('master_siswa', array(
+            'reset_requested_at' => $now,
+            'reset_request_reason' => function_exists('mb_substr') ? mb_substr($reason, 0, 255) : substr($reason, 0, 255)
+        ));
+
+        return array(
+            'status' => TRUE,
+            'message' => 'Permintaan reset login berhasil dikirim ke admin. Silakan tunggu hingga akun Anda dibuka.',
+            'reset_requested_at' => $now
+        );
     }
 
     public function heartbeat($attempt, $sebVerified)
@@ -687,12 +767,16 @@ class Exam_attempt_service
         if (!$attempt) {
             return FALSE;
         }
-        $this->ci->db->where('attempt_id', $attempt->attempt_id)->update('cbt_exam_attempt', array(
+        $update = array(
             'kicked_at' => NULL,
             'last_heartbeat_at' => NULL,
             'session_nonce' => bin2hex(random_bytes(32)),
             'updated_at' => date('Y-m-d H:i:s')
-        ));
+        );
+        if ($this->canRequestPreviousTabClosure()) {
+            $update['close_previous_requested_at'] = NULL;
+        }
+        $this->ci->db->where('attempt_id', $attempt->attempt_id)->update('cbt_exam_attempt', $update);
         $this->recordEvent($attempt, 'PROCTOR_UNKICK');
         return TRUE;
     }
@@ -710,37 +794,42 @@ class Exam_attempt_service
      */
     public function monitorBySchedule($idJadwal)
     {
+        $idJadwal = (int) $idJadwal;
+        if ($this->canRequestPreviousTabClosure()) {
+            $this->ci->db->select('a.close_previous_requested_at');
+        }
         $rows = $this->ci->db->select('a.attempt_id, a.id_siswa, a.id_jadwal, a.status, a.started_at, a.deadline_at, a.session_deadline_at,
                 a.submitted_at, a.kicked_at, a.extra_minutes, a.extra_reason, a.last_heartbeat_at,
                 a.seb_verified, s.nis, s.nama, d.lama_ujian, d.status AS status_lama')
             ->from('cbt_exam_attempt a')
             ->join('master_siswa s', 's.id_siswa = a.id_siswa', 'left')
             ->join('cbt_durasi_siswa d', 'd.id_siswa = a.id_siswa AND d.id_jadwal = a.id_jadwal', 'left')
-            ->where('a.id_jadwal', (int) $idJadwal)
+            ->where('a.id_jadwal', $idJadwal)
             ->order_by('s.nama', 'ASC')
             ->get()->result();
 
-        if (!$rows) {
-            return array();
-        }
-
-        $ids = array();
-        foreach ($rows as $row) {
-            $ids[] = $row->attempt_id;
-        }
-        $events = $this->ci->db->select('attempt_id, event_type, COUNT(*) AS jml, MAX(event_time) AS terakhir')
-            ->where_in('attempt_id', $ids)
-            ->group_by(array('attempt_id', 'event_type'))
-            ->get('cbt_exam_event')->result();
-
         $agg = array();
-        foreach ($events as $ev) {
-            if (!isset($agg[$ev->attempt_id])) {
-                $agg[$ev->attempt_id] = array();
+        $seenStudentIds = array();
+        if ($rows) {
+            $ids = array();
+            foreach ($rows as $row) {
+                $ids[] = $row->attempt_id;
+                $seenStudentIds[(int) $row->id_siswa] = TRUE;
             }
-            $agg[$ev->attempt_id][$ev->event_type] = array((int) $ev->jml, $ev->terakhir);
+            $events = $this->ci->db->select('attempt_id, event_type, COUNT(*) AS jml, MAX(event_time) AS terakhir')
+                ->where_in('attempt_id', $ids)
+                ->group_by(array('attempt_id', 'event_type'))
+                ->get('cbt_exam_event')->result();
+
+            foreach ($events as $ev) {
+                if (!isset($agg[$ev->attempt_id])) {
+                    $agg[$ev->attempt_id] = array();
+                }
+                $agg[$ev->attempt_id][$ev->event_type] = array((int) $ev->jml, $ev->terakhir);
+            }
         }
 
+        $makeupStudentIds = $this->makeupAssignedStudentIds($idJadwal);
         $now = time();
         $out = array();
         foreach ($rows as $row) {
@@ -756,6 +845,8 @@ class Exam_attempt_service
                 'nama' => $row->nama,
                 'status' => $row->status,
                 'kicked' => !empty($row->kicked_at),
+                'close_previous_supported' => property_exists($row, 'close_previous_requested_at'),
+                'close_previous_requested' => !empty($row->close_previous_requested_at),
                 'started_at' => $row->started_at,
                 'deadline_at' => $row->deadline_at,
                 'session_deadline_at' => $row->session_deadline_at ?? NULL,
@@ -769,10 +860,155 @@ class Exam_attempt_service
                 'pelanggaran_fullscreen' => $fullscreen,
                 'total_pelanggaran' => $hidden + $fullscreen,
                 'terakhir_pelanggaran' => $this->lastViolation($violations),
-                'online' => $lastSeen > 0 && ($now - $lastSeen) <= 90
+                'online' => $lastSeen > 0 && ($now - $lastSeen) <= 90,
+                'susulan_terjadwal' => !empty($makeupStudentIds[(int) $row->id_siswa]),
             );
         }
+
+        foreach ($this->eligibleStudentsForSchedule($idJadwal) as $student) {
+            $studentId = (int) $student->id_siswa;
+            if (isset($seenStudentIds[$studentId])) {
+                continue;
+            }
+            $seenStudentIds[$studentId] = TRUE;
+            $out[] = array(
+                'attempt_id' => NULL,
+                'id_siswa' => $studentId,
+                'nis' => $student->nis,
+                'nama' => $student->nama,
+                'status' => 'NOT_STARTED',
+                'kicked' => FALSE,
+                'close_previous_supported' => FALSE,
+                'close_previous_requested' => FALSE,
+                'started_at' => NULL,
+                'deadline_at' => NULL,
+                'session_deadline_at' => NULL,
+                'submitted_at' => NULL,
+                'extra_minutes' => 0,
+                'extra_reason' => NULL,
+                'seb_verified' => 0,
+                'sisa_detik' => NULL,
+                'detik_sejak_heartbeat' => NULL,
+                'pelanggaran_tab' => 0,
+                'pelanggaran_fullscreen' => 0,
+                'total_pelanggaran' => 0,
+                'terakhir_pelanggaran' => NULL,
+                'online' => FALSE,
+                'susulan_terjadwal' => !empty($makeupStudentIds[$studentId]),
+            );
+        }
+
+        usort($out, static function ($a, $b) {
+            return strcasecmp((string) ($a['nama'] ?? ''), (string) ($b['nama'] ?? ''));
+        });
+
         return $out;
+    }
+
+    private function makeupAssignedStudentIds($idJadwal)
+    {
+        if (!$this->ci->db->field_exists('id_jadwal_asal', 'cbt_jadwal')
+            || !$this->ci->db->table_exists('cbt_ujian_susulan')) {
+            return array();
+        }
+        $rows = $this->ci->db->select('u.id_siswa')
+            ->from('cbt_ujian_susulan u')
+            ->join('cbt_jadwal j', 'j.id_jadwal = u.id_jadwal', 'inner')
+            ->where('j.id_jadwal_asal', (int) $idJadwal)
+            ->get()->result();
+        $ids = array();
+        foreach ($rows as $row) {
+            $ids[(int) $row->id_siswa] = TRUE;
+        }
+        return $ids;
+    }
+
+    private function eligibleStudentsForSchedule($idJadwal)
+    {
+        $hasMakeupCol = $this->ci->db->field_exists('id_jadwal_asal', 'cbt_jadwal');
+        $hasSpecCols = $this->ci->db->field_exists('peminatan_id', 'master_siswa')
+            && $this->ci->db->field_exists('bank_program_mak', 'cbt_bank_soal');
+        $fields = 'j.id_jadwal, j.id_bank, b.bank_kelas, b.id_tp, b.id_smt';
+        if ($hasMakeupCol) {
+            $fields .= ', j.id_jadwal_asal';
+        }
+        if ($hasSpecCols) {
+            $fields .= ', b.bank_jurusan_id, b.bank_program_mak';
+        }
+        $schedule = $this->ci->db->select($fields)
+            ->from('cbt_jadwal j')
+            ->join('cbt_bank_soal b', 'b.id_bank = j.id_bank', 'inner')
+            ->where('j.id_jadwal', (int) $idJadwal)
+            ->get()->row();
+        if (!$schedule) {
+            return array();
+        }
+
+        if ($hasMakeupCol && !empty($schedule->id_jadwal_asal)) {
+            if (!$this->ci->db->table_exists('cbt_ujian_susulan')) {
+                return array();
+            }
+            return $this->ci->db->select('s.id_siswa, s.nis, s.nama')
+                ->from('cbt_ujian_susulan u')
+                ->join('master_siswa s', 's.id_siswa = u.id_siswa', 'inner')
+                ->where('u.id_jadwal', (int) $idJadwal)
+                ->order_by('s.nama', 'ASC')
+                ->get()->result();
+        }
+
+        $rawClasses = @unserialize((string) $schedule->bank_kelas, array('allowed_classes' => FALSE));
+        $classIds = array();
+        if (is_array($rawClasses)) {
+            foreach ($rawClasses as $item) {
+                $id = is_array($item) ? ($item['kelas_id'] ?? NULL) : NULL;
+                if ($id !== NULL && ctype_digit((string) $id)) {
+                    $classIds[] = (int) $id;
+                }
+            }
+            $classIds = array_values(array_unique($classIds));
+        }
+        if (!$classIds) {
+            return array();
+        }
+
+        $select = 's.id_siswa, s.nis, s.nama';
+        if ($hasSpecCols) {
+            $select .= ', s.peminatan_id, s.program_mak';
+        }
+        $this->ci->db->select($select)
+            ->from('kelas_siswa ks')
+            ->join('master_siswa s', 's.id_siswa = ks.id_siswa', 'inner');
+        if ($this->ci->db->table_exists('buku_induk')) {
+            $this->ci->db->join('buku_induk i', 'i.id_siswa = ks.id_siswa', 'left')
+                ->group_start()
+                ->where('i.status', 1)
+                ->or_where('i.id_siswa IS NULL', NULL, FALSE)
+                ->group_end();
+        }
+        $students = $this->ci->db->where('ks.id_tp', (int) $schedule->id_tp)
+            ->where('ks.id_smt', (int) $schedule->id_smt)
+            ->where_in('ks.id_kelas', $classIds)
+            ->order_by('s.nama', 'ASC')
+            ->get()->result();
+
+        if (!$hasSpecCols) {
+            return $students;
+        }
+
+        require_once __DIR__ . '/Student_exam_filter.php';
+        $filtered = array();
+        foreach ($students as $student) {
+            list($allowed) = Student_exam_filter::matches(
+                $student->peminatan_id,
+                $student->program_mak,
+                $schedule->bank_jurusan_id,
+                $schedule->bank_program_mak
+            );
+            if ($allowed) {
+                $filtered[] = $student;
+            }
+        }
+        return $filtered;
     }
 
     private function lastViolation($violations)

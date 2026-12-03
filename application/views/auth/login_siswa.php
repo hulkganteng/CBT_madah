@@ -49,6 +49,29 @@ $logo = isset($setting) && $setting->logo_kanan != null ? base_url() . $setting-
         margin-bottom: 14px; padding: 10px 12px; border-radius: 8px;
         background: #fdeaea; color: #8a1f1f; font-size: .78rem;
     }
+    .login-siswa-reset {
+        margin-top: 14px; padding: 14px; border-radius: 10px;
+        background: #fff8e6; border: 1px solid #f0d58a;
+    }
+    .login-siswa-reset h2 {
+        margin: 0 0 6px; font-size: .86rem; font-weight: 600; color: #7a5200;
+    }
+    .login-siswa-reset p {
+        margin: 0 0 10px; font-size: .76rem; color: #6c5722;
+    }
+    .login-siswa-reset .form-control {
+        height: auto; min-height: 42px; font-size: .85rem; margin-bottom: 10px;
+    }
+    .login-siswa-reset .btn-reset-req {
+        width: 100%; height: 42px; border: 0; border-radius: 8px;
+        background: #c77d00; color: #fff; font-size: .85rem; font-weight: 600;
+    }
+    .login-siswa-reset .btn-reset-req:hover { background: #a86900; }
+    .login-siswa-reset .btn-reset-req:disabled { opacity: .65; }
+    .login-siswa-reset-ok {
+        margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+        background: #e6f5ee; color: #0a6b4c; font-size: .78rem;
+    }
     .login-siswa-foot { margin-top: 20px; text-align: center; font-size: .74rem; color: #7b8781; }
     .login-siswa-foot a { color: #0a6b4c; }
 </style>
@@ -85,6 +108,19 @@ $logo = isset($setting) && $setting->logo_kanan != null ? base_url() . $setting-
         <?= form_submit('submit', 'MASUK', array('id' => 'submit', 'class' => 'btn btn-masuk')) ?>
         <?= form_close() ?>
 
+        <div id="resetRequestBox" class="login-siswa-reset d-none" aria-live="polite">
+            <h2>Akun Terkunci? Minta Reset ke Admin</h2>
+            <p id="resetRequestHint">Kirim permintaan ke admin/pengawas agar akun Anda dibuka kembali.</p>
+            <div id="resetRequestForm">
+                <input type="text" id="resetReason" class="form-control" maxlength="255"
+                       placeholder="Tulis alasan, misal: Terputus dari SEB / perangkat restart">
+                <button type="button" id="btnRequestReset" class="btn btn-reset-req">
+                    Kirim Permintaan Buka Akun
+                </button>
+            </div>
+            <div id="resetRequestFeedback" class="d-none"></div>
+        </div>
+
         <div class="login-siswa-foot">
             Token ujian diberikan oleh pengawas ruang.
         </div>
@@ -97,6 +133,13 @@ $logo = isset($setting) && $setting->logo_kanan != null ? base_url() . $setting-
         const form = $('#login-siswa');
         const infobox = $('#infoMessage');
         const password = $('#password');
+        const resetBox = $('#resetRequestBox');
+        const resetHint = $('#resetRequestHint');
+        const resetForm = $('#resetRequestForm');
+        const resetReason = $('#resetReason');
+        const btnRequestReset = $('#btnRequestReset');
+        const resetFeedback = $('#resetRequestFeedback');
+        const csrfName = '<?= $this->security->get_csrf_token_name() ?>';
 
         $('#toggle-password').on('click', function () {
             const showPassword = password.prop('type') === 'password';
@@ -109,6 +152,8 @@ $logo = isset($setting) && $setting->logo_kanan != null ? base_url() . $setting-
             e.preventDefault();
             const btn = $('#submit');
             infobox.text('');
+            resetBox.addClass('d-none');
+            resetFeedback.addClass('d-none').removeClass('login-siswa-reset-ok login-siswa-msg').text('');
             btn.prop('disabled', true).val('Memproses...');
 
             $.ajax({
@@ -126,6 +171,15 @@ $logo = isset($setting) && $setting->logo_kanan != null ? base_url() . $setting-
                     (data && (data.failed || (data.invalid && (data.invalid.identity || data.invalid.password))))
                     || 'Login gagal. Periksa username dan kata sandi.'
                 );
+                if (data && (data.exam_locked || data.akses === 'attempts')) {
+                    resetBox.removeClass('d-none');
+                    resetForm.removeClass('d-none');
+                    if (data.reset_requested) {
+                        resetHint.text('Permintaan reset sudah dikirim' + (data.reset_requested_at ? ' (' + data.reset_requested_at + ')' : '') + '. Tunggu admin/pengawas membuka akun Anda.');
+                    } else {
+                        resetHint.text('Kirim permintaan ke admin/pengawas agar akun Anda dibuka kembali.');
+                    }
+                }
             }).fail(function (xhr) {
                 let msg = 'Login gagal. Coba lagi.';
                 try {
@@ -135,6 +189,47 @@ $logo = isset($setting) && $setting->logo_kanan != null ? base_url() . $setting-
                 infobox.text(msg);
             }).always(function () {
                 btn.prop('disabled', false).val('MASUK');
+            });
+        });
+
+        btnRequestReset.on('click', function () {
+            const identity = ($('#identity').val() || '').trim();
+            const alasan = (resetReason.val() || '').trim();
+            resetFeedback.addClass('d-none').removeClass('login-siswa-reset-ok login-siswa-msg').text('');
+            if (!identity) {
+                resetFeedback.addClass('login-siswa-msg').removeClass('d-none').text('Isi username peserta terlebih dahulu.');
+                return;
+            }
+            if (!alasan) {
+                resetFeedback.addClass('login-siswa-msg').removeClass('d-none').text('Tulis alasan permintaan reset login.');
+                resetReason.focus();
+                return;
+            }
+            const payload = {
+                identity: identity,
+                alasan: alasan
+            };
+            const csrfInput = form.find('input[name="' + csrfName + '"]');
+            if (csrfInput.length) {
+                payload[csrfName] = csrfInput.val();
+            }
+            btnRequestReset.prop('disabled', true).text('Mengirim...');
+            $.ajax({
+                url: base_url + 'auth/request_reset',
+                type: 'POST',
+                data: payload,
+                dataType: 'json'
+            }).done(function (res) {
+                if (res && res.status) {
+                    resetForm.addClass('d-none');
+                    resetFeedback.addClass('login-siswa-reset-ok').removeClass('d-none').text(res.message || 'Permintaan reset dikirim.');
+                } else {
+                    resetFeedback.addClass('login-siswa-msg').removeClass('d-none').text((res && res.message) || 'Gagal mengirim permintaan.');
+                }
+            }).fail(function () {
+                resetFeedback.addClass('login-siswa-msg').removeClass('d-none').text('Gagal menghubungi server. Coba lagi.');
+            }).always(function () {
+                btnRequestReset.prop('disabled', false).text('Kirim Permintaan Buka Akun');
             });
         });
     });

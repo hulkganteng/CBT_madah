@@ -2,6 +2,7 @@
     'use strict';
 
     var jadwalId = 0;
+    var makeupAvailable = false;
     var timer = null;
     var INTERVAL = 10000;
 
@@ -18,12 +19,14 @@
     }
 
     function labelStatus(row) {
-        if (row.kicked) return '<span class="badge badge-danger">Terkunci—perlu reset</span>';
-        if (row.status === 'SUBMITTED') return '<span class="badge badge-success">Selesai</span>';
-        if (row.status === 'EXPIRED') return '<span class="badge badge-secondary">Waktu habis</span>';
-        if (row.status !== 'IN_PROGRESS') return '<span class="badge badge-secondary">' + row.status + '</span>';
-        if (!row.online) return '<span class="badge badge-warning">Terputus</span>';
-        return '<span class="badge badge-info">Mengerjakan</span>';
+        var extra = row.susulan_terjadwal ? ' <span class="badge badge-primary">Susulan terjadwal</span>' : '';
+        if (row.kicked) return '<span class="badge badge-danger">Terkunci—perlu reset</span>' + extra;
+        if (row.status === 'SUBMITTED') return '<span class="badge badge-success">Selesai</span>' + extra;
+        if (row.status === 'EXPIRED') return '<span class="badge badge-secondary">Waktu habis</span>' + extra;
+        if (row.status === 'NOT_STARTED') return '<span class="badge badge-secondary">Belum ujian</span>' + extra;
+        if (row.status !== 'IN_PROGRESS') return '<span class="badge badge-secondary">' + row.status + '</span>' + extra;
+        if (!row.online) return '<span class="badge badge-warning">Terputus</span>' + extra;
+        return '<span class="badge badge-info">Mengerjakan</span>' + extra;
     }
 
     function labelKoneksi(row) {
@@ -49,8 +52,19 @@
             } else {
                 html += '<button type="button" class="btn btn-xs btn-danger mr-1 btn-kick" data-id="' + row.id_siswa + '" title="Hentikan Ujian"><i class="fa fa-ban"></i></button>';
             }
+            if (row.close_previous_supported) {
+                html += '<button type="button" class="btn btn-xs btn-outline-secondary mr-1 btn-close-previous" data-id="' +
+                    row.id_siswa + '"' + (row.close_previous_requested ? ' disabled' : '') + '>' +
+                    (row.close_previous_requested ? 'Perintah tutup dikirim' : 'Tutup Tab Lama') + '</button>';
+            }
         }
-        html += '<button type="button" class="btn btn-xs btn-info btn-detail" data-attempt="' + row.attempt_id + '"><i class="fa fa-list"></i></button>';
+        if (row.attempt_id) {
+            html += '<button type="button" class="btn btn-xs btn-info btn-detail" data-attempt="' + row.attempt_id + '"><i class="fa fa-list"></i></button>';
+        }
+        if (makeupAvailable && row.nis) {
+            html += ' <button type="button" class="btn btn-xs btn-outline-primary btn-susulan" data-nis="' +
+                encodeURIComponent(row.nis) + '">Susulan</button>';
+        }
         return html;
     }
 
@@ -89,9 +103,19 @@
 
     function muat() {
         if (!jadwalId) return;
+        var currentSchedule = jadwalId;
         $.getJSON(base_url + 'examactivity/data/' + jadwalId, function (res) {
-            if (!res.status) return;
+            if (!res.status || currentSchedule !== jadwalId) return;
+            makeupAvailable = $('#buka-susulan').length > 0 && !res.jadwal.susulan;
+            $('#buka-susulan').prop('disabled', !makeupAvailable);
             render(res.peserta || []);
+            var assignments = $('#daftar-penempatan-susulan').empty();
+            $('#penempatan-susulan').toggleClass('d-none', !res.jadwal.susulan);
+            (res.penempatan_susulan || []).forEach(function (row) {
+                var status = row.status === 2 ? 'Selesai' : (row.status === 1 ? 'Sudah mulai' : 'Belum mulai');
+                $('<li>').text(row.nama + ' (' + row.nis + ') · ' + row.tanggal + ' · ' + row.sesi +
+                    ' · ' + status + ' · ' + row.alasan).appendTo(assignments);
+            });
             $('#info-refresh').text('diperbarui ' + new Date().toLocaleTimeString());
             var batas = res.jadwal && res.jadwal.tgl_selesai ? res.jadwal.tgl_selesai : '';
             $('#peringatan-batas-jadwal')
@@ -117,7 +141,9 @@
     }
 
     function aksi(url, data, sukses) {
-        $.post(base_url + url, data, function (res) {
+        var panel = $('#pemantauan-aktivitas');
+        data[panel.attr('data-csrf-name')] = panel.attr('data-csrf-hash');
+        return $.post(base_url + url, data, function (res) {
             if (res.status) {
                 sukses(res);
             } else {
@@ -132,6 +158,9 @@
     $(function () {
         $('#pilih-jadwal').on('change', function () {
             jadwalId = parseInt($(this).val(), 10) || 0;
+            makeupAvailable = false;
+            $('#buka-susulan').prop('disabled', true);
+            $('#penempatan-susulan').addClass('d-none');
             stop();
             if (jadwalId) {
                 muat();
@@ -146,6 +175,34 @@
         });
 
         $('#refresh-now').on('click', muat);
+
+        $(document).on('click', '#buka-susulan, .btn-susulan', function () {
+            if (!makeupAvailable) return;
+            var form = $('#form-susulan');
+            form[0].reset();
+            form.data('jadwal', jadwalId);
+            $('#nis-susulan').val(this.dataset.nis ? decodeURIComponent(this.dataset.nis) : '');
+            $('#ujian-asal-susulan').text($('#pilih-jadwal option:selected').text());
+            $('#modal-susulan').modal('show');
+        });
+
+        $('#form-susulan').on('submit', function (event) {
+            event.preventDefault();
+            var form = $(this);
+            var submit = form.find('[type="submit"]');
+            var data = {jadwal: form.data('jadwal')};
+            form.serializeArray().forEach(function (field) { data[field.name] = field.value; });
+            submit.prop('disabled', true);
+            aksi('examactivity/susulan', data, function (res) {
+                var select = $('#pilih-jadwal');
+                if (!select.find('option[value="' + Number(res.id_jadwal) + '"]').length) {
+                    $('<option>').val(res.id_jadwal).text('Susulan · ' + $('#ujian-asal-susulan').text()).appendTo(select);
+                }
+                $('#modal-susulan').modal('hide');
+                window.alert(res.message);
+                muat();
+            }).always(function () { submit.prop('disabled', false); });
+        });
 
         $(document).on('click', '.btn-kick', function () {
             var id = $(this).data('id');
@@ -163,6 +220,16 @@
                 return;
             }
             aksi('examactivity/unkick', {jadwal: jadwalId, siswa: id, alasan: alasan}, muat);
+        });
+
+        $(document).on('click', '.btn-close-previous', function () {
+            if (!window.confirm('Tutup halaman ujian pada perangkat yang sesinya sudah diganti melalui Reset Login?')) return;
+            var button = $(this).prop('disabled', true);
+            aksi('examactivity/closeprevioustab', {jadwal: jadwalId, siswa: button.data('id')}, function (res) {
+                button.text('Perintah tutup dikirim');
+                window.alert(res.message);
+                muat();
+            }).fail(function () { button.prop('disabled', false); });
         });
 
         $(document).on('click', '.btn-waktu', function () {

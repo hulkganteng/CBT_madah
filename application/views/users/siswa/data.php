@@ -66,6 +66,10 @@
                         </div>
                     </div>
 
+                    <div id="pending-reset-alert" class="alert alert-warning d-none" role="alert">
+                        <i class="fa fa-exclamation-triangle mr-1"></i>
+                        Ada <strong id="pending-reset-count">0</strong> siswa meminta reset login (ditampilkan di urutan teratas).
+                    </div>
                     <div class="table-responsive mb-3">
                         <?= form_open('', array('id' => 'bulk')); ?>
                         <table id="users" class="w-100 table table-striped table-bordered table-hover">
@@ -225,10 +229,19 @@
         $("#users").on("click", ".btn-reset", function() {
             let username = $(this).data("username");
             let nama = $(this).data("nama");
+            let reqReason = $(this).data("request-reason") || "";
+            let lockReason = $(this).data("lock-reason") || "";
+            let detailHtml = "<p class=\"mb-2\">Masukkan alasan reset login untuk <b>" + escapeHtml(nama) + "</b>:</p>";
+            if (reqReason) {
+                detailHtml += "<div class=\"alert alert-warning text-left py-2 px-3 mb-2\" style=\"font-size:.85rem\"><b>Permintaan siswa:</b> " + escapeHtml(reqReason) + "</div>";
+            } else if (lockReason) {
+                detailHtml += "<div class=\"alert alert-danger text-left py-2 px-3 mb-2\" style=\"font-size:.85rem\"><b>Status kunci:</b> " + escapeHtml(lockReason) + "</div>";
+            }
             swal.fire({
                 title: "Reset Login Siswa",
-                text: "Masukkan alasan reset login untuk " + nama + ":",
+                html: detailHtml,
                 input: "text",
+                inputValue: reqReason ? "Disetujui: " + reqReason : "",
                 inputPlaceholder: "Contoh: Siswa terputus SEB / ganti PC",
                 showCancelButton: true,
                 confirmButtonText: "Reset",
@@ -371,13 +384,41 @@
         });
     }
 
+    function escapeHtml(str) {
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     function previewData(data) {
         $('#input-search').val(data.search);
         $('#export-search').val(data.search ?? '');
+        const pendingCount = Number(data.pending_reset_count || 0);
+        if (pendingCount > 0) {
+            $('#pending-reset-count').text(pendingCount);
+            $('#pending-reset-alert').removeClass('d-none');
+        } else {
+            $('#pending-reset-alert').addClass('d-none');
+        }
         var html = '';
         if (data.lists.length > 0) {
             $.each(data.lists, function (idx, siswa) {
                 const kls = siswa.nama_kelas != null ? siswa.nama_kelas : '';
+                const isDisabled = !siswa.reset || siswa.reset == '0';
+                let resetBadge = '';
+                let resetBtnClass = 'btn-default';
+                if (siswa.reset_requested_at) {
+                    resetBtnClass = 'btn-warning';
+                    resetBadge = `<span class="badge badge-warning mb-1" title="${escapeHtml(siswa.reset_request_reason || '')}">Minta Reset</span><br>`;
+                } else if (siswa.exam_locked_at) {
+                    resetBtnClass = 'btn-danger';
+                    resetBadge = `<span class="badge badge-danger mb-1" title="${escapeHtml(siswa.exam_locked_reason || '')}">Terkunci</span><br>`;
+                } else if (!isDisabled) {
+                    resetBadge = `<span class="badge badge-secondary mb-1">3x Gagal</span><br>`;
+                }
                 html += `<tr>
                 <td class="text-center align-middle">
                     <input type="hidden" name="ids[]" value="${siswa.id_siswa}">
@@ -393,7 +434,7 @@
             <td class="align-middle">${siswa.username}</td>
             <td class="align-middle">${siswa.password}</td>
             <td class="text-center align-middle">
-                <button type="button" class="btn btn-default btn-xs btn-reset" ${siswa.reset == '0' ? 'disabled' : ''} data-username="${siswa.username}" data-nama="${siswa.nama}" data-toggle="tooltip" title="Reset Login"> <i class="fa fa-sync text-xs mr-1 ml-1"></i></button>
+                ${resetBadge}<button type="button" class="btn ${resetBtnClass} btn-xs btn-reset" ${isDisabled ? 'disabled' : ''} data-username="${escapeHtml(siswa.username)}" data-nama="${escapeHtml(siswa.nama)}" data-request-reason="${escapeHtml(siswa.reset_request_reason || '')}" data-lock-reason="${escapeHtml(siswa.exam_locked_reason || '')}" data-toggle="tooltip" title="Reset Login"> <i class="fa fa-sync text-xs mr-1 ml-1"></i></button>
             </td>
             <td class="text-center align-middle p-1">`;
                 if (siswa.aktif == "0") {

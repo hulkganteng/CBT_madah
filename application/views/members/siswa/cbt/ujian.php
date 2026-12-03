@@ -254,7 +254,7 @@
         hash: <?= json_encode($this->security->get_csrf_hash()) ?>
     };
 </script>
-<script src="<?= base_url() ?>/assets/app/js/exam-guard.js"></script>
+<script src="<?= base_url('assets/app/js/exam-guard.js') ?>?v=<?= filemtime(FCPATH . 'assets/app/js/exam-guard.js') ?>"></script>
 <?php $this->load->view('cbt/banksoal/_question_math'); ?>
 <script src="<?= base_url('assets/app/js/cbt/question-content.js') ?>"></script>
 <script>
@@ -316,7 +316,7 @@
         $('#next, #prev, #btn-review, #btn-question-list, .exam-question-grid button')
             .prop('disabled', locked || !idSoalSiswa);
         $('#btn-ragu').prop('disabled', locked || answerSaving || !idSoalSiswa);
-        $('#konten-jawaban :input').prop('disabled', locked);
+        $('#konten-jawaban :input').prop('disabled', locked || !idSoalSiswa);
         if (nomorSoal <= 1) $('#prev').prop('disabled', true);
         updateReviewControls();
     }
@@ -372,7 +372,7 @@
     function postCurrentAnswer() {
         const formData = new FormData($('#up')[0]);
         formData.set('data', JSON.stringify(jsonJawaban));
-        if ([4, 5].includes(Number(jsonJawaban.jenis))) formData.set('jawaban', jawabanBaru ?? '');
+        if ([4, 5].includes(Number(jsonJawaban.jenis))) formData.set('jawaban', jawabanBaru == null ? '' : jawabanBaru);
         return $.ajax({
             url: base_url + 'siswa/savejawaban',
             method: 'POST',
@@ -442,7 +442,7 @@
                 $('#btn-ragu').prop('disabled', raguSaving || !idSoalSiswa);
             }
         }).fail(function (xhr, status) {
-            if (xhr.responseJSON?.session_ended) {
+            if (xhr.responseJSON && xhr.responseJSON.session_ended) {
                 answerSaving = false;
                 examTimeEnded = true;
                 submitExpiredExam(true);
@@ -477,6 +477,8 @@
     }
 
     $(document).ready(function () {
+        if (!examExpired && !examSubmitted) loadSoalNomor(1);
+
         $(document).keydown(function (event) {
             //console.log('press', event.keyCode);
             var charCode = event.charCode || event.keyCode || event.which;
@@ -513,7 +515,6 @@
             $('#plus').prop('disabled', textOffset === 12);
         });
 
-        if (!examExpired && !examSubmitted) loadSoalNomor(1);
     });
 
     function goToQuestion(number) {
@@ -548,12 +549,28 @@
             questionRequest = $.ajax({
                 type: 'POST',
                 url: base_url + 'siswa/loadnomorsoal',
+                dataType: 'json',
                 timeout: 15000,
                 data: dataPost
             }).done(function (data) {
                 if (requestSequence !== questionRequestSequence || examSubmitted) return;
                 showConnection(false);
-                setKonten(data);
+                if (!data || !data.soal_siswa_id || Number(data.soal_nomor) !== nomor ||
+                    typeof data.soal_soal !== 'string') {
+                    questionLoadFailed(data && data.message);
+                    return;
+                }
+                try {
+                    setKonten(data);
+                } catch (error) {
+                    console.error('Gagal menampilkan soal:', error);
+                    nomorSoal = 0;
+                    soalTotal = 0;
+                    idSoalSiswa = null;
+                    questionStatuses.clear();
+                    questionLoadFailed('Soal diterima, tetapi gagal ditampilkan. Coba muat soal ini kembali.');
+                    return;
+                }
                 recoverExamUi();
                 if (!examExpired) {
                     document.getElementById('exam-question-title').focus({preventScroll: true});
@@ -561,17 +578,33 @@
                 }
             }).fail(function (xhr, status) {
                 if (status === 'abort' || requestSequence !== questionRequestSequence || examSubmitted) return;
-                recoverExamUi();
                 if (xhr.status === 0 || status === 'timeout') showConnection(true);
                 console.warn('Gagal memuat soal:', xhr.status);
-                showRequestRetry(
-                    'Soal gagal dimuat',
-                    'Koneksi ke server bermasalah. Coba muat soal ini kembali.',
-                    function () { loadSoalNomor(nomor); }
-                );
+                questionLoadFailed(xhr.responseJSON && xhr.responseJSON.message, xhr.status === 409);
             }).always(function () {
                 if (requestSequence === questionRequestSequence) questionRequest = null;
             });
+        }
+
+        function questionLoadFailed(message, reconfirm) {
+            recoverExamUi();
+            if (reconfirm) {
+                swal.fire({
+                    title: 'Sesi ujian perlu dikonfirmasi ulang',
+                    text: message || 'Buka daftar ujian dan konfirmasi jadwal untuk melanjutkan.',
+                    icon: 'warning',
+                    confirmButtonText: 'Ke daftar ujian',
+                    allowOutsideClick: false
+                }).then(function (result) {
+                    if (result.value) window.location.href = base_url + 'siswa/cbt';
+                });
+                return;
+            }
+            showRequestRetry(
+                'Soal gagal dimuat',
+                message || 'Server belum mengirim data soal yang lengkap. Coba muat soal ini kembali.',
+                function () { loadSoalNomor(nomor); }
+            );
         }
     }
 
@@ -757,7 +790,13 @@
         $('.konten-soal-jawab').each(function () {
             resolveQuestionMedia(this, base_url);
             makeQuestionTablesScrollable(this);
-            renderQuestionMath(this, this.dataset.questionSubject);
+            if (typeof renderQuestionMath === 'function') {
+                try {
+                    renderQuestionMath(this, this.dataset.questionSubject);
+                } catch (error) {
+                    console.warn('Rumus belum dapat diformat:', error);
+                }
+            }
         });
         $('.konten-soal-jawab img').each(function () {
             if (!this.getAttribute('alt')) this.setAttribute('alt', 'Gambar pendukung soal');
@@ -891,10 +930,11 @@
             }).fail(function (xhr) {
                 timeoutSubmissionInFlight = false;
                 console.warn('Gagal mengumpulkan ujian:', xhr.status);
-                showExpiredRetry(xhr.responseJSON?.message || 'Ujian belum berhasil dikumpulkan.', retry);
+                const response = xhr.responseJSON || {};
+                showExpiredRetry(response.message || 'Ujian belum berhasil dikumpulkan.', retry);
             });
         }).fail(function (xhr) {
-            if (xhr.responseJSON?.session_ended) {
+            if (xhr.responseJSON && xhr.responseJSON.session_ended) {
                 finishExpiredExam(true);
                 return;
             }
@@ -903,7 +943,7 @@
     }
 
     function hasAnswer(value) {
-        return Array.isArray(value) ? value.length > 0 : String(value ?? '').trim() !== '';
+        return Array.isArray(value) ? value.length > 0 : String(value == null ? '' : value).trim() !== '';
     }
 
     function renderQuestionNavigator(markup) {
@@ -922,7 +962,7 @@
 
         $('.exam-question-grid').each(function () {
             const scrollTop = this.scrollTop;
-            this.replaceChildren();
+            this.textContent = '';
             for (const number of questionStatuses.keys()) {
                 const button = document.createElement('button');
                 button.type = 'button';
@@ -1448,7 +1488,6 @@
         if (hasUnsavedAnswer()) saveCurrentAnswer(null, false);
     });
     if (navigator.onLine === false) showConnection(true);
-    ExamGuard.init({scheduleId: <?= (int) $jadwal->id_jadwal ?>, active: true});
     const initialTiming = <?= json_encode($exam_timing ?? NULL) ?>;
     if (initialTiming) startExamCountdown(initialTiming);
 
@@ -1467,7 +1506,7 @@
             ragu: target ? 1 : 0
         }, function (res) {
             if (!res || !res.status) {
-                showDangerToast(res?.message || 'Penanda ragu-ragu gagal disimpan.');
+                showDangerToast((res && res.message) || 'Penanda ragu-ragu gagal disimpan.');
                 return;
             }
             const savedAsDoubtful = Number(res.ragu) === 1;
@@ -1488,4 +1527,7 @@
             recoverExamUi();
         });
     });
+</script>
+<script>
+    ExamGuard.init({scheduleId: <?= (int) $jadwal->id_jadwal ?>, active: true});
 </script>

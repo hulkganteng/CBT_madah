@@ -10,23 +10,29 @@ $arrGuru = [];
 foreach ($guru as $g) {
     $arrGuru[$g->id_guru] = $g->nama_guru;
 }
-$this->load->library(['Student_exam_eligibility', 'Exam_schedule_slots', 'Exam_attempt_service']);
+$this->load->library(['Student_exam_eligibility', 'Exam_schedule_slots', 'Exam_attempt_service', 'Exam_makeups']);
 $expiredSessions = $this->exam_attempt_service->expiredSessionAttempts($siswa->id_siswa);
+$makeupService = $this->exam_makeups;
+$makeups = $makeupService->forStudent($siswa->id_siswa, $tp_active->id_tp, $smt_active->id_smt);
+$makeupIds = array_fill_keys(array_column($makeups, 'id_jadwal'), TRUE);
+$makeupSourceIds = array_fill_keys(array_column($makeups, 'id_jadwal_asal'), TRUE);
+$makeupPlanIds = array_fill_keys($makeupService->scheduleIds(), TRUE);
+$nowWib = Exam_schedule_slots::now();
+$this->config->load('ujicoba');
 
 $slotService = $this->exam_schedule_slots;
 $plan = $slotService->periodSlots($tp_active->id_tp, $smt_active->id_smt);
 $studentSlots = [];
-if ($plan) {
-    $scheduled = array_fill_keys(array_column($plan, 'id_jadwal'), TRUE);
-    foreach ($cbt_jadwal as $date => $day) {
-        $cbt_jadwal[$date] = array_filter($day, static function ($schedule) use ($scheduled) {
-            return !isset($scheduled[$schedule->id_jadwal]);
-        });
-        if (!$cbt_jadwal[$date]) {
-            unset($cbt_jadwal[$date]);
-        }
+$hiddenFromRegular = $makeupPlanIds + $makeupSourceIds + array_fill_keys(array_column($plan, 'id_jadwal'), TRUE);
+foreach ($cbt_jadwal as $date => $day) {
+    $cbt_jadwal[$date] = array_filter($day, static function ($schedule) use ($hiddenFromRegular) {
+        return !isset($hiddenFromRegular[$schedule->id_jadwal]);
+    });
+    if (!$cbt_jadwal[$date]) {
+        unset($cbt_jadwal[$date]);
     }
-    $nowWib = Exam_schedule_slots::now();
+}
+if ($plan) {
     $todayWib = $nowWib->format('Y-m-d');
     $context = $slotService->studentContext($siswa->id_siswa, $tp_active->id_tp, $smt_active->id_smt);
     $assigned = $slotService->assignedSlots($plan, $context);
@@ -41,7 +47,7 @@ if ($plan) {
             return [$left['urutan'], $left['jam_buka']] <=> [$right['urutan'], $right['jam_buka']];
         });
         foreach ($day as $id => $slot) {
-            if (!$slotService->bankAvailable($slot, $siswa)
+            if (isset($makeupSourceIds[$id]) || !$slotService->bankAvailable($slot, $siswa)
                 || !$this->student_exam_eligibility->isEligible($siswa->id_siswa, $id)) {
                 continue;
             }
@@ -82,13 +88,15 @@ $jadwal_selesai = [];
                         <div class="card-header">
                             <h2 class="h5 text-center mb-0">Informasi ujian</h2>
                         </div>
-                        <div class="card-header border-bottom-0">
-                            <div class="text-center">
-                                <a href="<?= base_url('ujicoba') ?>" class="btn btn-success btn-block">
-                                    <i class="fas fa-play mr-1"></i> Simulasi / Ujicoba Latihan Soal
-                                </a>
+                        <?php if ($this->config->item('ujicoba_siswa_aktif')) : ?>
+                            <div class="card-header border-bottom-0">
+                                <div class="text-center">
+                                    <a href="<?= base_url('ujicoba') ?>" class="btn btn-success btn-block">
+                                        <i class="fas fa-play mr-1"></i> Simulasi / Ujicoba Latihan Soal
+                                    </a>
+                                </div>
                             </div>
-                        </div>
+                        <?php endif; ?>
                         <div class="card-body">
                             <div class="row">
                                 <div class="col-md-4">
@@ -171,7 +179,7 @@ $jadwal_selesai = [];
                             <ul class="list-group list-group-flush">
                                 <?php foreach ($expiredSessions as $expiredSession) : ?>
                                     <li class="list-group-item d-flex flex-wrap align-items-center justify-content-between">
-                                        <span><?= html_escape($expiredSession->nama_mapel ?: $expiredSession->bank_kode ?: 'Ujian CBT') ?></span>
+                                        <span><?= isset($makeupIds[$expiredSession->id_jadwal]) ? 'Susulan · ' : '' ?><?= html_escape($expiredSession->nama_mapel ?: $expiredSession->bank_kode ?: 'Ujian CBT') ?></span>
                                         <?= form_open('siswa/selesaiujian', [], [
                                             'jadwal' => (int) $expiredSession->id_jadwal,
                                             'waktu_habis' => '1',
@@ -179,6 +187,36 @@ $jadwal_selesai = [];
                                         ]) ?>
                                         <button type="submit" class="btn btn-primary btn-sm">Kumpulkan jawaban tersimpan</button>
                                         <?= form_close() ?>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                        </div>
+                    </div>
+                <?php endif; ?>
+                <?php if ($makeups) : ?>
+                    <div class="col-12">
+                        <div class="card my-shadow">
+                            <div class="card-header"><h5 class="mb-0">Ujian Susulan</h5></div>
+                            <ul class="list-group list-group-flush">
+                                <?php foreach ($makeups as $makeup) :
+                                    list($reason) = Exam_makeups::window($makeup, $nowWib);
+                                    $finished = (int) $makeup->status_durasi === 2;
+                                    ?>
+                                    <li class="list-group-item d-flex flex-wrap justify-content-between align-items-center">
+                                        <div>
+                                            <strong><?= html_escape($makeup->nama_mapel ?: $makeup->bank_kode) ?></strong><br>
+                                            <?= html_escape($makeup->nama_sesi . ' · ' . $makeup->tanggal . ' · '
+                                                . substr($makeup->waktu_mulai, 0, 5) . '–' . substr($makeup->waktu_akhir, 0, 5) . ' WIB') ?>
+                                        </div>
+                                        <?php if ($finished) : ?>
+                                            <span>Sudah selesai</span>
+                                        <?php elseif ($reason !== NULL) : ?>
+                                            <span><?= html_escape($reason) ?></span>
+                                        <?php else : ?>
+                                            <a class="btn btn-primary btn-sm" href="<?= base_url('siswa/konfirmasi/' . (int) $makeup->id_jadwal) ?>">
+                                                <?= $makeup->status_durasi ? 'Lanjutkan' : 'Kerjakan susulan' ?>
+                                            </a>
+                                        <?php endif; ?>
                                     </li>
                                 <?php endforeach; ?>
                             </ul>

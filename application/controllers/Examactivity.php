@@ -27,6 +27,8 @@ class Examactivity extends CI_Controller
         $user = $this->ion_auth->user()->row();
         $tp = $this->dashboard->getTahunActive();
         $smt = $this->dashboard->getSemesterActive();
+        $this->load->library('Exam_makeups');
+        $this->load->library('Exam_schedule_slots');
         $data = array(
             'user' => $user,
             'judul' => 'Pemantauan Aktivitas Ujian',
@@ -40,6 +42,9 @@ class Examactivity extends CI_Controller
             'jadwal' => $this->ion_auth->is_admin()
                 ? $this->dropdown->getAllJadwal($tp->id_tp, $smt->id_smt)
                 : $this->dropdown->getAllJadwalGuru($tp->id_tp, $smt->id_smt, $this->guruId($user, $tp, $smt)),
+            'opsi_sesi_susulan' => $this->exam_makeups->ready()
+                ? $this->db->order_by('waktu_mulai')->get('cbt_sesi')->result() : [],
+            'tanggal_susulan' => Exam_schedule_slots::now()->format('Y-m-d'),
         );
 
         $this->load->view('_templates/dashboard/_header', $data);
@@ -54,6 +59,7 @@ class Examactivity extends CI_Controller
         if (!$jadwal) {
             $this->respond(array('status' => FALSE, 'message' => 'Jadwal tidak ditemukan.'), 404);
         }
+        $this->load->library('Exam_makeups');
         $this->respond(array(
             'status' => TRUE,
             'jadwal' => array(
@@ -61,10 +67,46 @@ class Examactivity extends CI_Controller
                 'durasi_ujian' => (int) $jadwal->durasi_ujian,
                 'tgl_mulai' => $jadwal->tgl_mulai,
                 'tgl_selesai' => $jadwal->tgl_selesai,
+                'susulan' => !empty($jadwal->id_jadwal_asal),
             ),
             'peserta' => $this->exam_attempt_service->monitorBySchedule($idJadwal),
+            'penempatan_susulan' => !empty($jadwal->id_jadwal_asal) ? array_map(static function ($row) {
+                return [
+                    'nis' => $row->nis, 'nama' => $row->nama, 'tanggal' => $row->tanggal,
+                    'sesi' => $row->nama_sesi, 'alasan' => $row->alasan, 'status' => (int) $row->status_durasi,
+                ];
+            }, $this->exam_makeups->forSchedule($idJadwal)) : [],
             'server_time' => date('Y-m-d H:i:s'),
         ));
+    }
+
+    public function susulan()
+    {
+        if ($this->input->method() !== 'post') {
+            $this->respond(['status' => FALSE, 'message' => 'Gunakan permintaan POST.'], 405);
+        }
+        $this->load->library(['Exam_makeups', 'Exam_schedule_slots']);
+        $source = (int) $this->input->post('jadwal');
+        $session = (int) $this->input->post('id_sesi');
+        $nis = trim((string) $this->input->post('nis', TRUE));
+        $date = (string) $this->input->post('tanggal', TRUE);
+        $reason = trim((string) $this->input->post('alasan', TRUE));
+        $students = $nis === '' ? [] : $this->db->select('id_siswa, nama')
+            ->get_where('master_siswa', ['nis' => $nis], 2)->result();
+        if (count($students) !== 1) {
+            $this->respond(['status' => FALSE, 'message' => 'NIS peserta tidak ditemukan atau tidak unik.'], 422);
+        }
+        $student = $students[0];
+        try {
+            $id = $this->exam_makeups->assign($source, (int) $student->id_siswa, $session, $date, $reason,
+                (int) $this->ion_auth->user()->row()->id);
+        } catch (DomainException $error) {
+            $this->respond(['status' => FALSE, 'message' => $error->getMessage()], 422);
+        } catch (Throwable $error) {
+            log_message('error', $error->getMessage());
+            $this->respond(['status' => FALSE, 'message' => 'Penempatan susulan gagal disimpan.'], 500);
+        }
+        $this->respond(['status' => TRUE, 'id_jadwal' => $id, 'message' => $student->nama . ' dijadwalkan untuk ujian susulan.']);
     }
 
     public function kick()
@@ -96,6 +138,24 @@ class Examactivity extends CI_Controller
         $this->exam_attempt_service->unlockStudentExam($idSiswa, $operator, $alasan);
         $this->log('Membuka kunci ujian dan reset login siswa id ' . $idSiswa . ' alasan: ' . $alasan);
         $this->respond(array('status' => TRUE, 'message' => 'Login dan ujian peserta berhasil direset.'));
+    }
+
+    public function closeprevioustab()
+    {
+        if ($this->input->method() !== 'post') {
+            $this->respond(['status' => FALSE, 'message' => 'Gunakan permintaan POST.'], 405);
+        }
+        $studentId = (int) $this->input->post('siswa');
+        $scheduleId = (int) $this->input->post('jadwal');
+        $attempt = $this->exam_attempt_service->attempt($studentId, $scheduleId);
+        if (!$this->exam_attempt_service->requestPreviousTabClosure($attempt)) {
+            $this->respond(['status' => FALSE, 'message' => 'Perintah gagal dikirim. Muat ulang data peserta.'], 409);
+        }
+        $this->log('Mengirim perintah tutup halaman ujian lama untuk siswa id ' . $studentId . ' jadwal ' . $scheduleId);
+        $this->respond([
+            'status' => TRUE,
+            'message' => 'Perintah dikirim. Halaman lama akan keluar saat perangkat menerima perintah.',
+        ]);
     }
 
     /**

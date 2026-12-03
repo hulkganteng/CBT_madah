@@ -21,6 +21,12 @@
                             </div>
                         </div>
                         <div class="card-body p-3">
+                            <section id="konten-stimulus" class="mb-3 p-3 border rounded bg-light d-none"
+                                     data-question-subject="<?= html_escape($bank->nama_mapel ?? '') ?>"
+                                     aria-labelledby="stimulus-title">
+                                <h2 id="stimulus-title" class="h6 font-weight-bold">Bacaan untuk soal ini</h2>
+                                <div class="stimulus-content"></div>
+                            </section>
                             <div id="konten-soal" class="mb-3"></div>
                             <hr>
                             <div id="konten-jawaban"></div>
@@ -52,6 +58,8 @@
 <input type="hidden" name="bank" value="<?= $bank->id_bank ?>">
 <?= form_close() ?>
 
+<?php $this->load->view('cbt/banksoal/_question_math'); ?>
+<script src="<?= base_url('assets/app/js/cbt/question-content.js') ?>"></script>
 <script>
     var idBank = '<?= $bank->id_bank ?>';
     var nomor = 0;
@@ -94,6 +102,18 @@
 
         $('#nomor-soal').text(nomor);
         $('#total-soal').text(total);
+        const stimulus = (data.soal_stimulus || '').trim();
+        const $stimulusPanel = $('#konten-stimulus');
+        $stimulusPanel.find('.stimulus-content').html(stimulus);
+        $stimulusPanel.toggleClass('d-none', stimulus === '');
+        if (stimulus !== '') {
+            const panel = $stimulusPanel[0];
+            resolveQuestionMedia(panel, base_url);
+            makeQuestionTablesScrollable(panel);
+            renderQuestionMath(panel, panel.dataset.questionSubject);
+            $stimulusPanel.find('img').addClass('img-fluid');
+        }
+
         $('#konten-soal').html(data.soal);
         $('#konten-jawaban').html(data.konten_jawaban);
 

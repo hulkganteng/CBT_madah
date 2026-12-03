@@ -207,7 +207,7 @@ class Excelsoal extends CI_Controller
             $this->json(['message' => 'Draf impor belum dapat dibuat. Silakan coba lagi.'], 500);
             return;
         }
-        $lockedBank = $this->db->query('SELECT bank_kode FROM cbt_bank_soal WHERE id_bank = ? FOR UPDATE', [(int) $bankId]);
+        $lockedBank = $this->db->query('SELECT bank_kode, opsi FROM cbt_bank_soal WHERE id_bank = ? FOR UPDATE', [(int) $bankId]);
         if (!$lockedBank || !($bank = $lockedBank->row())) {
             $this->db->trans_rollback();
             $this->json(['message' => 'Bank soal tidak ditemukan.'], 404);
@@ -235,6 +235,9 @@ class Excelsoal extends CI_Controller
         $existing = $this->existingQuestionKeys($bankId);
         $rows = array();
         foreach ($parsed['items'] as $item) {
+            if (!$item['errors']) {
+                $item['errors'] = $this->question_import->validateQuestion($item['normalized_data'], $bank->opsi);
+            }
             $warning = $this->duplicateWarning($item['normalized_data'], $existing);
             if ($warning) {
                 $item['warnings'][] = $warning;
@@ -332,7 +335,7 @@ class Excelsoal extends CI_Controller
 
     public function updateItem()
     {
-        $import = $this->authorisedImport($this->input->post('import_id', true));
+        $import = $this->authorisedImport($this->input->post('import_id', true), $bank);
         if (!$import) {
             return;
         }
@@ -372,7 +375,7 @@ class Excelsoal extends CI_Controller
             'pembahasan' => $this->input->post('explanation', false),
         );
         $normalized = $this->question_import->normalizeQuestion($raw);
-        $errors = $this->question_import->validateQuestion($normalized);
+        $errors = $this->question_import->validateQuestion($normalized, $bank->opsi);
         $warnings = array();
         $warning = $this->duplicateWarning($normalized, $this->existingQuestionKeys($import->bank_id));
         if ($warning) {
@@ -457,6 +460,18 @@ class Excelsoal extends CI_Controller
             $this->db->trans_rollback();
             $this->json(array('message' => 'Belum ada soal yang siap diimport.'), 422);
             return;
+        }
+
+        foreach ($items as $item) {
+            $question = json_decode($item->normalized_data, true);
+            if (is_array($question) && ($question['type'] ?? null) === 'pg' && !$this->question_import->validateQuestion($question)) {
+                $errors = $this->question_import->validateQuestion($question, $bank->opsi);
+                if ($errors) {
+                    $this->db->trans_rollback();
+                    $this->json(['message' => 'Baris ' . (int) $item->row_number . ': ' . $errors[0]], 422);
+                    return;
+                }
+            }
         }
 
         $quota = [1 => (int) $bank->tampil_pg, 2 => (int) $bank->tampil_kompleks, 6 => (int) ($bank->tampil_bs ?? 0)];
@@ -684,7 +699,7 @@ class Excelsoal extends CI_Controller
         return $bank;
     }
 
-    private function authorisedImport($importId)
+    private function authorisedImport($importId, &$bank = null)
     {
         if (!ctype_digit((string) $importId)) {
             $this->json(array('message' => 'Draft import tidak valid.'), 422);
@@ -699,7 +714,8 @@ class Excelsoal extends CI_Controller
             $this->json(array('message' => 'Anda tidak memiliki akses ke draft import ini.'), 403);
             return null;
         }
-        if (!$this->authorisedBank($import->bank_id)) {
+        $bank = $this->authorisedBank($import->bank_id);
+        if (!$bank) {
             return null;
         }
         return $import;

@@ -21,6 +21,13 @@ class Examguard extends CI_Controller
         if (!$schedule) {
             $this->respond(array('status' => FALSE, 'message' => 'Jadwal tidak ditemukan.'), 404);
         }
+        if (!empty($schedule->id_jadwal_asal)) {
+            $this->load->library('Student_exam_eligibility');
+            list($eligible, $reason) = $this->student_exam_eligibility->check($this->student->id_siswa, $idJadwal);
+            if (!$eligible) {
+                $this->respond(['status' => FALSE, 'message' => $reason], 403);
+            }
+        }
         $seb = $this->exam_attempt_service->verifySeb($schedule);
         $attempt = $this->exam_attempt_service->attempt($this->student->id_siswa, $idJadwal);
         $this->respond(array(
@@ -40,6 +47,13 @@ class Examguard extends CI_Controller
         $attempt = $this->exam_attempt_service->attempt($this->student->id_siswa, $idJadwal);
         if (!$schedule || !$attempt) {
             $this->respond(array('status' => FALSE, 'message' => 'Sesi ujian tidak ditemukan.'), 404);
+        }
+        if ($this->exam_attempt_service->shouldClosePreviousTab($attempt)) {
+            $this->respond([
+                'status' => FALSE,
+                'message' => 'Halaman ujian lama ditutup oleh pengawas.',
+                'close_previous_tab' => TRUE,
+            ], 409);
         }
         if ($attempt->status === 'SUBMITTED') {
             return $this->respond(array('status' => TRUE, 'submitted' => TRUE));

@@ -11,8 +11,13 @@ class Ujicoba extends CI_Controller
             redirect('auth');
         }
 
-        if ($this->ion_auth->is_admin() || $this->ion_auth->in_group('guru')) {
+        if (!$this->ion_auth->in_group('siswa')) {
             show_error('Halaman ini hanya untuk siswa.', 403, 'Akses Terlarang');
+        }
+
+        $this->config->load('ujicoba');
+        if (!$this->config->item('ujicoba_siswa_aktif')) {
+            show_error('Simulasi siswa sedang dinonaktifkan.', 403, 'Simulasi Tidak Tersedia');
         }
 
         $this->load->model('Dashboard_model', 'dashboard');
@@ -57,7 +62,7 @@ class Ujicoba extends CI_Controller
         list($user, $tp, $smt, $siswa) = $this->getDataSiswa();
 
         $data = $this->baseData('Simulasi / Ujicoba', $user, $tp, $smt, $siswa);
-        $data['banks'] = $this->ujicoba->getBankList($tp->id_tp, $smt->id_smt, $siswa->id_kelas);
+        $data['banks'] = $this->ujicoba->getBankList($tp->id_tp, $smt->id_smt, $siswa);
 
         $this->load->view('members/siswa/templates/header', $data);
         $this->load->view('members/siswa/ujicoba/index', $data);
@@ -68,7 +73,7 @@ class Ujicoba extends CI_Controller
     {
         list($user, $tp, $smt, $siswa) = $this->getDataSiswa();
 
-        $bank = $this->ujicoba->getBank($id_bank);
+        $bank = $this->ujicoba->getBank($id_bank, $tp->id_tp, $smt->id_smt, $siswa);
         if (!$bank) {
             $this->session->set_flashdata('err', 'Bank soal tidak ditemukan.');
             redirect('ujicoba');
@@ -84,7 +89,11 @@ class Ujicoba extends CI_Controller
 
     public function loadsoal()
     {
-        $bank = $this->input->post('bank', true);
+        $bank = $this->getRequestedBank();
+        if (!$bank) {
+            $this->output_json(['error' => 'empty']);
+            return;
+        }
         $nomor = (int)$this->input->post('nomor', true);
 
         $soals = $this->ujicoba->getSoalList($bank);
@@ -101,8 +110,11 @@ class Ujicoba extends CI_Controller
 
         $idx = $nomor - 1;
         $row = $soals[$idx];
-        $soal = $this->ujicoba->getSoalById($row->id_soal);
-        $bankData = $this->ujicoba->getBank($bank);
+        $soal = $this->ujicoba->getSoalById($bank->id_bank, $row->id_soal);
+        if (!$soal) {
+            $this->output_json(['error' => 'empty']);
+            return;
+        }
 
         $this->output_json([
             'nomor' => $idx + 1,
@@ -110,8 +122,16 @@ class Ujicoba extends CI_Controller
             'soal_id' => $soal->id_soal,
             'jenis' => $soal->jenis,
             'soal' => $soal->soal,
-            'konten_jawaban' => $this->renderKonten($soal, $bankData),
+            'soal_stimulus' => $soal->deskripsi ?? '',
+            'konten_jawaban' => $this->renderKonten($soal, $bank),
         ]);
+    }
+
+    private function getRequestedBank()
+    {
+        $bankId = (int) $this->input->post('bank', TRUE);
+        list(, $tp, $smt, $siswa) = $this->getDataSiswa();
+        return $this->ujicoba->getBank($bankId, $tp->id_tp, $smt->id_smt, $siswa);
     }
 
     private function renderKonten($soal, $bank)
@@ -142,6 +162,12 @@ class Ujicoba extends CI_Controller
                         '<span class="boxmark"></span></label>';
                 }
             }
+        } elseif ($jenis === 6) {
+            foreach (['B' => 'Benar', 'S' => 'Salah'] as $value => $label) {
+                $html .= '<label class="container-jawaban font-weight-normal">' . $label .
+                    '<input type="radio" name="jawaban" value="' . $value . '" data-soal="' . $soal->id_soal . '">' .
+                    '<span class="checkmark shadow text-center align-middle">' . $value . '</span></label>';
+            }
         } elseif ($jenis === 4) {
             $html .= '<div class="pr-4"><label>JAWABAN:</label><br>' .
                 '<input id="jawaban-essai" class="pl-1 form-control" type="text" name="jawaban" ' .
@@ -160,7 +186,11 @@ class Ujicoba extends CI_Controller
 
     public function selesai()
     {
-        $bank = $this->input->post('bank', true);
+        $bank = $this->getRequestedBank();
+        if (!$bank) {
+            $this->output_json(['status' => false, 'message' => 'Bank latihan tidak tersedia.']);
+            return;
+        }
         $answersRaw = $this->input->post('answers', true);
 
         $answers = [];

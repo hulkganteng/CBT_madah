@@ -91,6 +91,20 @@
         });
     }
 
+    function stopHeartbeat() {
+        window.clearInterval(state.heartbeatTimer);
+        state.heartbeatTimer = null;
+        state.active = false;
+    }
+
+    function closePreviousTab() {
+        $('#exam-card').hide();
+        window.setTimeout(function () {
+            if (!window.closed) window.location.replace(base_url + 'siswa/cbt');
+        }, 150);
+        window.close();
+    }
+
     function heartbeat() {
         if (!state.active || state.heartbeatInFlight) return;
         state.heartbeatInFlight = true;
@@ -102,23 +116,22 @@
             data: {jadwal: state.scheduleId}
         }).done(function (result) {
             if (result && result.submitted === true) {
-                window.clearInterval(state.heartbeatTimer);
-                state.heartbeatTimer = null;
-                state.active = false;
+                stopHeartbeat();
             }
             $(document).trigger('examguard:heartbeat-ok', [result]);
         }).fail(function (xhr) {
             var result = xhr.responseJSON || {};
+            if (xhr.status === 409 && result.close_previous_tab === true) {
+                stopHeartbeat();
+                closePreviousTab();
+                return;
+            }
             $(document).trigger('examguard:heartbeat-failed', [result]);
             /* PRD Bab 7 protokol TKA: server memutuskan, client mematuhi.
                Dihentikan proktor / waktu habis / sesi diambil PC lain
                -> keluar dari halaman ujian, bukan sekadar menampilkan pesan. */
             if (xhr.status === 403 || xhr.status === 409) {
-                if (state.heartbeatTimer) {
-                    window.clearInterval(state.heartbeatTimer);
-                    state.heartbeatTimer = null;
-                }
-                state.active = false;
+                stopHeartbeat();
                 window.alert(result.message || 'Sesi ujian Anda telah dihentikan.');
                 window.location.href = base_url + 'siswa/cbt';
             }
@@ -129,13 +142,17 @@
 
     function bindSignals() {
         document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) heartbeat();
             event(document.hidden ? 'PAGE_HIDDEN' : 'PAGE_VISIBLE');
         });
         document.addEventListener('fullscreenchange', function () {
             event(document.fullscreenElement ? 'FULLSCREEN_ENTER' : 'FULLSCREEN_EXIT');
         });
         window.addEventListener('offline', function () { event('OFFLINE'); });
-        window.addEventListener('online', function () { event('ONLINE'); });
+        window.addEventListener('online', function () {
+            heartbeat();
+            event('ONLINE');
+        });
         document.addEventListener('paste', function (e) {
             event('PASTE_ATTEMPT', {target: (e.target && e.target.tagName) || ''});
         });
