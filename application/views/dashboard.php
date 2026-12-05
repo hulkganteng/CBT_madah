@@ -145,8 +145,13 @@
                             </div>
                             <hr>
                             <div class="row">
-                                <div class="col-12">
-                                    <h6 class="text-center"><b>PENILAIAN HARI INI</b></h6>
+                                <div class="col-12 d-flex justify-content-between align-items-center mb-2">
+                                    <h6 class="mb-0"><b>PENILAIAN HARI INI</b></h6>
+                                    <?php if ($this->ion_auth->is_admin()) : ?>
+                                        <a href="<?= base_url('cbtsesisiswa#pindah-sesi-harian') ?>" class="btn btn-xs btn-outline-primary">
+                                            <i class="fas fa-exchange-alt mr-1"></i>Pindah Sesi Siswa Hari Ini
+                                        </a>
+                                    <?php endif; ?>
                                 </div>
                                 <div class="col-12 table-responsive">
                                     <?php

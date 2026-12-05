@@ -10,6 +10,7 @@ class Exam_schedule_slots
     private $scheduleSlots = [];
     private $dailyPlans = [];
     private $legacyWindows = [];
+    private $dailyStudentOverrides = [];
 
     public function __construct()
     {
@@ -69,6 +70,124 @@ class Exam_schedule_slots
     public function ready()
     {
         return $this->ci->db->table_exists('cbt_jadwal_slot');
+    }
+
+    public function dailyOverridesReady()
+    {
+        return isset($this->ci->db) && $this->ci->db->table_exists('cbt_sesi_siswa_harian');
+    }
+
+    public function studentDailyOverrides($studentId, $year, $semester)
+    {
+        $key = "$studentId|$year|$semester";
+        if (isset($this->dailyStudentOverrides[$key])) {
+            return $this->dailyStudentOverrides[$key];
+        }
+        if (!$this->dailyOverridesReady()) {
+            return $this->dailyStudentOverrides[$key] = [];
+        }
+        $rows = $this->ci->db->select('h.tanggal, h.id_sesi, h.alasan, h.diperbarui_at, s.kode_sesi, s.nama_sesi, s.waktu_mulai, s.waktu_akhir, s.aktif')
+            ->from('cbt_sesi_siswa_harian h')
+            ->join('cbt_sesi s', 's.id_sesi = h.id_sesi')
+            ->where(['h.id_siswa' => (int) $studentId, 'h.id_tp' => (int) $year, 'h.id_smt' => (int) $semester])
+            ->get()->result_array();
+        $byDate = [];
+        foreach ($rows as $row) {
+            $byDate[$row['tanggal']] = $row;
+        }
+        return $this->dailyStudentOverrides[$key] = $byDate;
+    }
+
+    public function studentDailyOverride($studentId, $year, $semester, $date)
+    {
+        $overrides = $this->studentDailyOverrides($studentId, $year, $semester);
+        return $overrides[$date] ?? NULL;
+    }
+
+    public function dailyOverridesForDate($date, $year, $semester)
+    {
+        if (!$this->dailyOverridesReady()) {
+            return [];
+        }
+        return $this->ci->db->select('h.id_siswa, h.tanggal, h.id_sesi, h.alasan, h.diperbarui_at, '
+                . 'sw.nis, sw.nama, mk.nama_kelas, s_target.nama_sesi AS nama_sesi_tujuan, '
+                . 's_target.waktu_mulai, s_target.waktu_akhir, '
+                . 'COALESCE(s_default.nama_sesi, "-") AS nama_sesi_asal')
+            ->from('cbt_sesi_siswa_harian h')
+            ->join('master_siswa sw', 'sw.id_siswa = h.id_siswa')
+            ->join('kelas_siswa ks', 'ks.id_siswa = h.id_siswa AND ks.id_tp = h.id_tp AND ks.id_smt = h.id_smt', 'left')
+            ->join('master_kelas mk', 'mk.id_kelas = ks.id_kelas', 'left')
+            ->join('cbt_sesi s_target', 's_target.id_sesi = h.id_sesi')
+            ->join('cbt_sesi_siswa ss', 'ss.siswa_id = h.id_siswa AND ss.tp_id = h.id_tp AND ss.smt_id = h.id_smt', 'left')
+            ->join('cbt_sesi s_default', 's_default.id_sesi = ss.sesi_id', 'left')
+            ->where(['h.tanggal' => $date, 'h.id_tp' => (int) $year, 'h.id_smt' => (int) $semester])
+            ->order_by('mk.nama_kelas, sw.nama')
+            ->get()->result_array();
+    }
+
+    public function studentOptions($year, $semester)
+    {
+        return $this->ci->db->select('sw.id_siswa, sw.nis, sw.nama, mk.nama_kelas, ss.sesi_id, s.nama_sesi')
+            ->from('kelas_siswa ks')
+            ->join('master_siswa sw', 'sw.id_siswa = ks.id_siswa')
+            ->join('master_kelas mk', 'mk.id_kelas = ks.id_kelas')
+            ->join('cbt_sesi_siswa ss', 'ss.siswa_id = ks.id_siswa AND ss.tp_id = ks.id_tp AND ss.smt_id = ks.id_smt', 'left')
+            ->join('cbt_sesi s', 's.id_sesi = ss.sesi_id', 'left')
+            ->where(['ks.id_tp' => (int) $year, 'ks.id_smt' => (int) $semester])
+            ->order_by('mk.nama_kelas, sw.nama')
+            ->get()->result_array();
+    }
+
+    public function saveStudentDailyOverride($studentId, $date, $sessionId, $year, $semester, $reason = '', $actorId = 0)
+    {
+        if (!$this->dailyOverridesReady()) {
+            throw new RuntimeException('Tabel pindah sesi harian siswa belum tersedia. Jalankan migrasi terlebih dahulu.');
+        }
+        $parsed = is_string($date) && preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $date)
+            ? DateTimeImmutable::createFromFormat('!Y-m-d', $date) : FALSE;
+        if (!$parsed || $parsed->format('Y-m-d') !== $date) {
+            throw new InvalidArgumentException('Tanggal pindah sesi tidak valid.');
+        }
+        $studentId = (int) $studentId;
+        $sessionId = (int) $sessionId;
+        $year = (int) $year;
+        $semester = (int) $semester;
+        if (!$this->ci->db->where(['id_siswa' => $studentId, 'id_tp' => $year, 'id_smt' => $semester])->count_all_results('kelas_siswa')) {
+            throw new InvalidArgumentException('Siswa tidak terdaftar pada periode aktif.');
+        }
+        if (!$this->ci->db->where('id_sesi', $sessionId)->count_all_results('cbt_sesi')) {
+            throw new InvalidArgumentException('Sesi tujuan tidak ditemukan.');
+        }
+        $saved = $this->ci->db->replace('cbt_sesi_siswa_harian', [
+            'id_siswa' => $studentId,
+            'tanggal' => $date,
+            'id_tp' => $year,
+            'id_smt' => $semester,
+            'id_sesi' => $sessionId,
+            'alasan' => mb_substr(trim((string) $reason), 0, 255),
+            'dibuat_oleh' => (int) $actorId,
+            'diperbarui_at' => self::now()->format('Y-m-d H:i:s'),
+        ]);
+        unset($this->dailyStudentOverrides["$studentId|$year|$semester"], $this->legacyWindows["$studentId|$year|$semester|$date"]);
+        return (bool) $saved;
+    }
+
+    public function deleteStudentDailyOverride($studentId, $date, $year, $semester)
+    {
+        if (!$this->dailyOverridesReady()) {
+            return FALSE;
+        }
+        $studentId = (int) $studentId;
+        $year = (int) $year;
+        $semester = (int) $semester;
+        $deleted = $this->ci->db->delete('cbt_sesi_siswa_harian', [
+            'id_siswa' => $studentId,
+            'tanggal' => (string) $date,
+            'id_tp' => $year,
+            'id_smt' => $semester,
+        ]);
+        unset($this->dailyStudentOverrides["$studentId|$year|$semester"], $this->legacyWindows["$studentId|$year|$semester|$date"]);
+        return (bool) $deleted;
     }
 
     public function lockActivePeriod($year, $semester)
@@ -231,7 +350,7 @@ class Exam_schedule_slots
             ->where(['k.id_siswa' => $studentId, 'k.id_tp' => $year, 'k.id_smt' => $semester])
             ->get()->row_array();
         if (!$row) {
-            return ['groups' => [], 'session' => 0];
+            return ['groups' => [], 'session' => 0, 'daily_sessions' => []];
         }
         $session = (int) $row['sesi_id'];
         if (!$session) {
@@ -247,6 +366,7 @@ class Exam_schedule_slots
                 'peminatan' => (string) $row['peminatan_id'],
             ],
             'session' => $session,
+            'daily_sessions' => $this->studentDailyOverrides($studentId, $year, $semester),
         ];
     }
 
@@ -254,9 +374,17 @@ class Exam_schedule_slots
     {
         $matches = [];
         $overrides = [];
+        $targetSessionOpenings = [];
         $priorities = ['rombel' => 3, 'program_mak' => 2, 'peminatan' => 1];
         foreach ($slots as $slot) {
             $date = $slot['tanggal'];
+            if ((int) $slot['status'] === 1 && $date >= $slot['tgl_mulai'] && $date <= $slot['tgl_selesai']) {
+                $sid = (int) $slot['id_sesi'];
+                $jid = $slot['id_jadwal'];
+                if (!isset($targetSessionOpenings[$date][$jid][$sid]) || $slot['jam_buka'] < $targetSessionOpenings[$date][$jid][$sid]) {
+                    $targetSessionOpenings[$date][$jid][$sid] = $slot['jam_buka'];
+                }
+            }
             $type = $slot['jenis_sasaran'];
             if (($student['groups'][$type] ?? '') !== $slot['sasaran']
                 || (int) $slot['status'] !== 1 || $date < $slot['tgl_mulai'] || $date > $slot['tgl_selesai']) {
@@ -270,12 +398,44 @@ class Exam_schedule_slots
         }
 
         $assigned = [];
+        $fallbackBase = [];
+        $dailySessions = $student['daily_sessions'] ?? [];
         foreach ($matches as $slot) {
             $date = $slot['tanggal'];
             $id = $slot['id_jadwal'];
-            $session = $overrides[$date]['id_sesi'] ?? $student['session'];
-            if ((int) $slot['id_sesi'] === (int) $session
+            $baseSession = (int) ($overrides[$date]['id_sesi'] ?? $student['session']);
+            $dailyOverride = $dailySessions[$date] ?? NULL;
+            $effectiveSession = $dailyOverride ? (int) $dailyOverride['id_sesi'] : $baseSession;
+            if ((int) $slot['id_sesi'] === $effectiveSession
                 && $slot['priority'] > ($assigned[$date][$id]['priority'] ?? 0)) {
+                $assigned[$date][$id] = $slot;
+            } elseif ($dailyOverride && (int) $slot['id_sesi'] === $baseSession
+                && $slot['priority'] > ($fallbackBase[$date][$id]['priority'] ?? 0)) {
+                $fallbackBase[$date][$id] = $slot;
+            }
+        }
+
+        foreach ($fallbackBase as $date => $schedules) {
+            $dailyOverride = $dailySessions[$date];
+            foreach ($schedules as $id => $slot) {
+                if (isset($assigned[$date][$id])) {
+                    continue;
+                }
+                $targetSessionId = (int) $dailyOverride['id_sesi'];
+                $slot['id_sesi'] = (string) $targetSessionId;
+                $slot['nama_sesi'] = $dailyOverride['nama_sesi'] ?? ($slot['nama_sesi'] ?? '');
+                if (isset($dailyOverride['aktif'])) {
+                    $slot['aktif'] = (string) $dailyOverride['aktif'];
+                }
+                if (!empty($dailyOverride['waktu_akhir'])) {
+                    $slot['waktu_akhir'] = $dailyOverride['waktu_akhir'];
+                }
+                if (isset($targetSessionOpenings[$date][$id][$targetSessionId])) {
+                    $slot['jam_buka'] = $targetSessionOpenings[$date][$id][$targetSessionId];
+                } elseif (!empty($dailyOverride['waktu_mulai']) && !empty($slot['waktu_akhir'])
+                    && ($slot['jam_buka'] < $dailyOverride['waktu_mulai'] || $slot['jam_buka'] >= $slot['waktu_akhir'])) {
+                    $slot['jam_buka'] = $dailyOverride['waktu_mulai'];
+                }
                 $assigned[$date][$id] = $slot;
             }
         }
@@ -334,9 +494,22 @@ class Exam_schedule_slots
 
     public function legacySessionWindows($studentId, $year, $semester)
     {
-        $key = "$studentId|$year|$semester";
+        return $this->legacySessionWindowsForDate($studentId, $year, $semester, self::now()->format('Y-m-d'));
+    }
+
+    public function legacySessionWindowsForDate($studentId, $year, $semester, $date)
+    {
+        $key = "$studentId|$year|$semester|$date";
         if (isset($this->legacyWindows[$key])) {
             return $this->legacyWindows[$key];
+        }
+        $daily = $this->studentDailyOverride($studentId, $year, $semester, $date);
+        if ($daily) {
+            return $this->legacyWindows[$key] = [[
+                'waktu_mulai' => $daily['waktu_mulai'],
+                'waktu_akhir' => $daily['waktu_akhir'],
+                'aktif' => $daily['aktif'],
+            ]];
         }
         $db = $this->ci->db;
         if (!$db->table_exists('cbt_sesi_siswa')) {
@@ -375,7 +548,12 @@ class Exam_schedule_slots
         }
 
         $time = $started->format('H:i:s');
-        $windows = $this->legacySessionWindows($studentId, $year, $semester);
+        $daily = $this->studentDailyOverride($studentId, $year, $semester, $date);
+        $windows = $daily ? [[
+            'waktu_mulai' => $daily['waktu_mulai'],
+            'waktu_akhir' => $daily['waktu_akhir'],
+            'aktif' => $daily['aktif'],
+        ]] : $this->legacySessionWindows($studentId, $year, $semester);
         $inactiveEnd = NULL;
         foreach ($windows as $window) {
             if ($time >= $window['waktu_mulai'] && $time <= $window['waktu_akhir']) {

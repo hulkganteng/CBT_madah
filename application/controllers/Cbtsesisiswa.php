@@ -91,4 +91,80 @@
         return $this->cbt->hasExamIds('cbt_ruang', 'id_ruang', array_filter($rooms))
             && $this->cbt->hasExamIds('cbt_sesi', 'id_sesi', array_filter($sessions));
     }
+
+    public function daftar_pindah_sesi_harian()
+    {
+        $this->load->library('Exam_schedule_slots');
+        $tp = $this->dashboard->getTahunActive();
+        $smt = $this->dashboard->getSemesterActive();
+        $date = trim((string) $this->input->get('tanggal', TRUE));
+        if (!preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $date)) {
+            $date = Exam_schedule_slots::now()->format('Y-m-d');
+        }
+        $rows = ($tp && $smt) ? $this->exam_schedule_slots->dailyOverridesForDate($date, $tp->id_tp, $smt->id_smt) : [];
+        $this->output_json(['status' => TRUE, 'tanggal' => $date, 'rows' => $rows]);
     }
+
+    public function pindah_sesi_harian()
+    {
+        if ($this->input->method() !== 'post') {
+            $this->output_json(['status' => FALSE, 'message' => 'Gunakan permintaan POST.']);
+            return;
+        }
+        $this->load->library('Exam_schedule_slots');
+        $tp = $this->dashboard->getTahunActive();
+        $smt = $this->dashboard->getSemesterActive();
+        if (!$tp || !$smt) {
+            $this->output_json(['status' => FALSE, 'message' => 'Periode aktif tidak ditemukan.']);
+            return;
+        }
+        $studentId = (int) $this->input->post('id_siswa');
+        $date = trim((string) $this->input->post('tanggal', TRUE));
+        $sessionId = (int) $this->input->post('id_sesi');
+        $reason = (string) $this->input->post('alasan', TRUE);
+        $user = $this->ion_auth->user()->row();
+        try {
+            $this->exam_schedule_slots->saveStudentDailyOverride(
+                $studentId,
+                $date,
+                $sessionId,
+                $tp->id_tp,
+                $smt->id_smt,
+                $reason,
+                $user ? (int) $user->id : 0
+            );
+            $rows = $this->exam_schedule_slots->dailyOverridesForDate($date, $tp->id_tp, $smt->id_smt);
+            $this->output_json([
+                'status' => TRUE,
+                'message' => 'Pindah sesi harian siswa berhasil disimpan.',
+                'rows' => $rows,
+            ]);
+        } catch (Throwable $e) {
+            $this->output_json(['status' => FALSE, 'message' => $e->getMessage()]);
+        }
+    }
+
+    public function hapus_pindah_sesi_harian()
+    {
+        if ($this->input->method() !== 'post') {
+            $this->output_json(['status' => FALSE, 'message' => 'Gunakan permintaan POST.']);
+            return;
+        }
+        $this->load->library('Exam_schedule_slots');
+        $tp = $this->dashboard->getTahunActive();
+        $smt = $this->dashboard->getSemesterActive();
+        if (!$tp || !$smt) {
+            $this->output_json(['status' => FALSE, 'message' => 'Periode aktif tidak ditemukan.']);
+            return;
+        }
+        $studentId = (int) $this->input->post('id_siswa');
+        $date = trim((string) $this->input->post('tanggal', TRUE));
+        $deleted = $this->exam_schedule_slots->deleteStudentDailyOverride($studentId, $date, $tp->id_tp, $smt->id_smt);
+        $rows = $this->exam_schedule_slots->dailyOverridesForDate($date, $tp->id_tp, $smt->id_smt);
+        $this->output_json([
+            'status' => (bool) $deleted,
+            'message' => $deleted ? 'Pindah sesi harian dibatalkan.' : 'Gagal membatalkan pindah sesi harian.',
+            'rows' => $rows,
+        ]);
+    }
+}

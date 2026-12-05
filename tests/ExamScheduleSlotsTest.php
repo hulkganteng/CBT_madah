@@ -273,4 +273,119 @@ final class ExamScheduleSlotsTest extends TestCase
         $database->completed = TRUE;
         self::assertNull($service->startBlock($second, [$first], $student, $now));
     }
+
+    public function testSingleStudentDailyOverrideMovesOnlyThatDateAndAdaptsWindow(): void
+    {
+        $service = $this->service();
+        $slots = [
+            $this->slot([
+                'tanggal' => '2026-12-08',
+                'id_sesi' => '3',
+                'sasaran' => '4',
+                'jam_buka' => '11:00:00',
+                'waktu_akhir' => '12:30:00',
+            ]),
+            $this->slot([
+                'tanggal' => '2026-12-08',
+                'id_sesi' => '1',
+                'sasaran' => '5',
+                'jam_buka' => '07:15:00',
+                'waktu_akhir' => '08:30:00',
+            ]),
+            $this->slot([
+                'tanggal' => '2026-12-09',
+                'id_sesi' => '3',
+                'sasaran' => '4',
+                'jam_buka' => '11:00:00',
+                'waktu_akhir' => '12:30:00',
+            ]),
+        ];
+        $student = [
+            'groups' => ['rombel' => '4'],
+            'session' => 3,
+            'daily_sessions' => [
+                '2026-12-08' => [
+                    'id_sesi' => '1',
+                    'nama_sesi' => 'Sesi 1',
+                    'waktu_mulai' => '07:00:00',
+                    'waktu_akhir' => '08:30:00',
+                    'aktif' => '1',
+                ],
+            ],
+        ];
+
+        $assigned = $service->assignedSlots($slots, $student);
+        self::assertSame('1', $assigned['2026-12-08'][21]['id_sesi']);
+        self::assertSame('07:15:00', $assigned['2026-12-08'][21]['jam_buka']);
+        self::assertSame('08:30:00', $assigned['2026-12-08'][21]['waktu_akhir']);
+        self::assertSame('3', $assigned['2026-12-09'][21]['id_sesi']);
+        self::assertSame('11:00:00', $assigned['2026-12-09'][21]['jam_buka']);
+    }
+
+    public function testSingleStudentDailyOverrideTakesPrecedenceOverGroupDailyOverride(): void
+    {
+        $service = $this->service();
+        $slots = [
+            $this->slot(['tanggal' => '2026-12-08', 'id_sesi' => '2', 'ubah_sesi' => '1', 'sasaran' => '4', 'jam_buka' => '09:00:00', 'waktu_akhir' => '10:30:00']),
+            $this->slot(['tanggal' => '2026-12-08', 'id_sesi' => '1', 'sasaran' => '4', 'jam_buka' => '07:00:00', 'waktu_akhir' => '08:30:00']),
+        ];
+        $student = [
+            'groups' => ['rombel' => '4'],
+            'session' => 3,
+            'daily_sessions' => [
+                '2026-12-08' => [
+                    'id_sesi' => '1',
+                    'nama_sesi' => 'Sesi 1',
+                    'waktu_mulai' => '07:00:00',
+                    'waktu_akhir' => '08:30:00',
+                    'aktif' => '1',
+                ],
+            ],
+        ];
+
+        $assigned = $service->assignedSlots($slots, $student);
+        self::assertSame('1', $assigned['2026-12-08'][21]['id_sesi']);
+    }
+
+    public function testLegacySessionWindowsUsesDailyOverrideOnMatchingDate(): void
+    {
+        $service = new class extends Exam_schedule_slots {
+            public function __construct() {}
+            public function studentDailyOverride($studentId, $year, $semester, $date)
+            {
+                if ($date === '2026-12-08') {
+                    return [
+                        'id_sesi' => '1',
+                        'waktu_mulai' => '07:00:00',
+                        'waktu_akhir' => '08:30:00',
+                        'aktif' => '1',
+                    ];
+                }
+                return NULL;
+            }
+        };
+        $db = new class {
+            public function table_exists($table) { return TRUE; }
+            public function select($fields) { return $this; }
+            public function from($table) { return $this; }
+            public function join($table, $cond) { return $this; }
+            public function where($cond) { return $this; }
+            public function order_by($order) { return $this; }
+            public function get()
+            {
+                return new class {
+                    public function result_array()
+                    {
+                        return [['waktu_mulai' => '11:00:00', 'waktu_akhir' => '12:30:00', 'aktif' => '1']];
+                    }
+                };
+            }
+        };
+        (new ReflectionProperty(Exam_schedule_slots::class, 'ci'))->setValue($service, (object) ['db' => $db]);
+
+        $todayWindows = $service->legacySessionWindowsForDate(7, 1, 1, '2026-12-08');
+        $tomorrowWindows = $service->legacySessionWindowsForDate(7, 1, 1, '2026-12-09');
+        self::assertSame([['waktu_mulai' => '07:00:00', 'waktu_akhir' => '08:30:00', 'aktif' => '1']], $todayWindows);
+        self::assertSame([['waktu_mulai' => '11:00:00', 'waktu_akhir' => '12:30:00', 'aktif' => '1']], $tomorrowWindows);
+    }
 }

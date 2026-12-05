@@ -18,9 +18,11 @@ $makeupIds = array_fill_keys(array_column($makeups, 'id_jadwal'), TRUE);
 $makeupSourceIds = array_fill_keys(array_column($makeups, 'id_jadwal_asal'), TRUE);
 $makeupPlanIds = array_fill_keys($makeupService->scheduleIds(), TRUE);
 $nowWib = Exam_schedule_slots::now();
+$todayWib = $nowWib->format('Y-m-d');
 $this->config->load('ujicoba');
 
 $slotService = $this->exam_schedule_slots;
+$dailySessionToday = $slotService->studentDailyOverride($siswa->id_siswa, $tp_active->id_tp, $smt_active->id_smt, $todayWib);
 $plan = $slotService->periodSlots($tp_active->id_tp, $smt_active->id_smt);
 $studentSlots = [];
 $hiddenFromRegular = $makeupPlanIds + $makeupSourceIds + array_fill_keys(array_column($plan, 'id_jadwal'), TRUE);
@@ -33,7 +35,6 @@ foreach ($cbt_jadwal as $date => $day) {
     }
 }
 if ($plan) {
-    $todayWib = $nowWib->format('Y-m-d');
     $context = $slotService->studentContext($siswa->id_siswa, $tp_active->id_tp, $smt_active->id_smt);
     $assigned = $slotService->assignedSlots($plan, $context);
     $todayAttempts = [];
@@ -118,9 +119,17 @@ $jadwal_selesai = [];
                                                 <ul class="list-group list-group-unbordered">
                                                     <?php
                                                     $arrTitle = ['No. Peserta', 'Ruang', 'Sesi', 'Dari', 'Sampai'];
-                                                    $currentSlots = $studentSlots[$todayWib ?? ''] ?? [];
+                                                    $currentSlots = $studentSlots[$todayWib] ?? [];
                                                     $currentSlot = reset($currentSlots);
+                                                    $todaySessionName = NULL;
+                                                    $todaySessionWindow = NULL;
                                                     if ($currentSlot && (int) $currentSlot['id_sesi'] !== (int) $cbt_info->id_sesi) {
+                                                        $todaySessionName = $currentSlot['nama_sesi'];
+                                                    } elseif ($dailySessionToday && (int) $dailySessionToday['id_sesi'] !== (int) $cbt_info->id_sesi) {
+                                                        $todaySessionName = $dailySessionToday['nama_sesi'];
+                                                        $todaySessionWindow = substr((string) $dailySessionToday['waktu_mulai'], 0, 5) . ' - ' . substr((string) $dailySessionToday['waktu_akhir'], 0, 5);
+                                                    }
+                                                    if ($todaySessionName !== NULL) {
                                                         $arrTitle = ['No. Peserta', 'Ruang semester', 'Sesi semester', 'Dari (semester)', 'Sampai (semester)'];
                                                     }
                                                     $arrSub = [$cbt_info->no_peserta->nomor_peserta ?? NULL, $cbt_info->nama_ruang, $cbt_info->nama_sesi, substr((string) $cbt_info->waktu_mulai, 0, -3), substr((string) $cbt_info->waktu_akhir, 0, -3)];
@@ -133,10 +142,10 @@ $jadwal_selesai = [];
                                                         </li>
                                                     <?php
                                                     endforeach; ?>
-                                                    <?php if ($currentSlot && (int) $currentSlot['id_sesi'] !== (int) $cbt_info->id_sesi) : ?>
+                                                    <?php if ($todaySessionName !== NULL) : ?>
                                                         <li class="list-group-item p-1">
                                                             Sesi ujian hari ini
-                                                            <span class="float-right"><b><?= html_escape($currentSlot['nama_sesi']) ?></b></span>
+                                                            <span class="float-right"><b><?= html_escape($todaySessionName) ?><?= $todaySessionWindow ? ' (' . html_escape($todaySessionWindow) . ')' : '' ?></b></span>
                                                         </li>
                                                     <?php endif; ?>
                                                 </ul>
@@ -243,6 +252,7 @@ $jadwal_selesai = [];
                                     </div>
                                 <?php else:
                                     $jamSesi = $cbt_info == null ? '0' : (isset($cbt_info->sesi_id) ? $cbt_info->sesi_id : $cbt_info->id_sesi);
+                                    $effectiveSessionName = $dailySessionToday ? $dailySessionToday['nama_sesi'] : $cbt_info->nama_sesi;
                                     if (isset($cbt_jadwal[date('Y-m-d')]) && count($cbt_jadwal[date('Y-m-d')]) > 0) :
                                         foreach ($cbt_jadwal[date('Y-m-d')] as $key => $jadwal)  :
                                             if (!$this->student_exam_eligibility->isEligible($siswa->id_siswa, $jadwal->id_jadwal)) continue;
@@ -261,8 +271,8 @@ $jadwal_selesai = [];
                                             $hariMulai = new DateTime($jadwal->tgl_mulai);
                                             $hariSampai = new DateTime($jadwal->tgl_selesai);
 
-                                            $sesiMulai = new DateTime($sesi[$jamSesi]['mulai']);
-                                            $sesiSampai = new DateTime($sesi[$jamSesi]['akhir']);
+                                            $sesiMulai = new DateTime($dailySessionToday ? $dailySessionToday['waktu_mulai'] : $sesi[$jamSesi]['mulai']);
+                                            $sesiSampai = new DateTime($dailySessionToday ? $dailySessionToday['waktu_akhir'] : $sesi[$jamSesi]['akhir']);
                                             $now = strtotime(date('H:i'));
 
                                             $durasi = $elapsed[$jadwal->id_jadwal] ?? null;
@@ -340,7 +350,7 @@ $jadwal_selesai = [];
                                                                              class="status small-box-footer p-2"
                                                                              data-tgl="<?= $jadwal->tgl_mulai ?>"
                                                                              data-jamke="<?= $jadwal->jam_ke ?>">
-                                                                            <b><?= strtoupper($cbt_info->nama_sesi) ?>
+                                                                            <b><?= strtoupper($effectiveSessionName) ?>
                                                                                 SUDAH BERAKHIR</b>
                                                                         </div>
                                                                     <?php else : ?>
@@ -440,8 +450,8 @@ $jadwal_selesai = [];
                                                 $hariMulai = new DateTime($jadwal->tgl_mulai);
                                                 $hariSampai = new DateTime($jadwal->tgl_selesai);
 
-                                                $sesiMulai = new DateTime($sesi[$jamSesi]['mulai']);
-                                                $sesiSampai = new DateTime($sesi[$jamSesi]['akhir']);
+                                                $sesiMulai = new DateTime($dailySessionToday ? $dailySessionToday['waktu_mulai'] : $sesi[$jamSesi]['mulai']);
+                                                $sesiSampai = new DateTime($dailySessionToday ? $dailySessionToday['waktu_akhir'] : $sesi[$jamSesi]['akhir']);
                                                 $now = strtotime(date('H:i'));
 
                                                 $durasi = $elapsed[$jadwal->id_jadwal] ?? null;
@@ -484,7 +494,7 @@ $jadwal_selesai = [];
                                                         } elseif ($now > strtotime($sesiSampai->format('H:i'))) {
                                                             $status = '<button id="' . $jadwal->id_jadwal . '" class="status-table btn btn-disabled ' . $bg . '"'
                                                                 . ' data-tgl="' . $jadwal->tgl_mulai . '" data-jamke="' . $jadwal->jam_ke . '">'
-                                                                . '<b>' . strtoupper($cbt_info->nama_sesi) . ' SUDAH BERAKHIR</b></button>';
+                                                                . '<b>' . strtoupper($effectiveSessionName) . ' SUDAH BERAKHIR</b></button>';
                                                         } else {
                                                             if (isset($jadwal_selesai[$jadwal->tgl_mulai][$jadwal->jam_ke - 1]) && $jadwal_selesai[$jadwal->tgl_mulai][$jadwal->jam_ke - 1] == false) {
                                                                 $previous = $mapelPerJam[$jadwal->tgl_mulai][$jadwal->jam_ke - 1];
